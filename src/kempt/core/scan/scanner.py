@@ -165,10 +165,11 @@ class FileScanner:
                 return None
 
         # Stability check: age must be >= min_age_seconds (not being written right now)
-        now = time.time()
-        age = now - st.st_mtime
-        if age < self.min_age_seconds:
-            return None
+        if self.min_age_seconds > 0:
+            now = time.time()
+            age = now - st.st_mtime
+            if age < self.min_age_seconds:
+                return None
 
         mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
         file_id_str = None

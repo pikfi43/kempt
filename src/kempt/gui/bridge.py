@@ -120,6 +120,10 @@ class KemptBridge(QObject):
     def personal_review_action(self, action: str, root: str, path: str, key: str) -> str:
         return self._personal_reply(self.runner_svc.start_review, action, root, path, key)
 
+    @Slot(str, str, str, str, result=str)
+    def personal_review_move(self, root: str, path: str, key: str, target_folder: str) -> str:
+        return self._personal_reply(self.runner_svc.start_review, "move", root, path, key, target_folder)
+
     @Slot(str, result=str)
     def personal_open_review(self, root: str) -> str:
         def open_folder() -> dict[str, Any]:
@@ -145,6 +149,14 @@ class KemptBridge(QObject):
     @Slot(str, result=str)
     def personal_rollback(self, run_id: str) -> str:
         return self._personal_reply(self.runner_svc.start_rollback, run_id)
+
+    @Slot(str, result=str)
+    def personal_rollback_file(self, file_path: str) -> str:
+        return self._personal_reply(self.runner_svc.start_rollback_file, file_path)
+
+    @Slot(str, result=str)
+    def personal_run_operations(self, run_id: str) -> str:
+        return self._personal_reply(self.personal_svc.run_operations, run_id)
 
     # --- Screen 1: Overview ---
     @Slot(result=str)

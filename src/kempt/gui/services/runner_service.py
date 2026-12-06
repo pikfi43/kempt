@@ -63,13 +63,22 @@ class RunnerService(QObject):
         self._start(["-m", "kempt", "rollback", "--run", run_id, "--data-dir", str(self.data_dir)])
         return {"ok": True}
 
-    def start_review(self, action: str, root: str, path: str, key: str) -> dict[str, Any]:
+    def start_rollback_file(self, file_path: str) -> dict[str, Any]:
         if self.is_running:
             return {"ok": False, "message": "Уже идёт выполнение другого задания."}
-        self._start([
+        self._start(["-m", "kempt", "rollback", "--file", file_path, "--data-dir", str(self.data_dir)])
+        return {"ok": True}
+
+    def start_review(self, action: str, root: str, path: str, key: str, target_folder: str = "") -> dict[str, Any]:
+        if self.is_running:
+            return {"ok": False, "message": "Уже идёт выполнение другого задания."}
+        args = [
             "-m", "kempt", "review", "personal-action", action, "--source-root", root,
             "--file", path, "--key", key, "--config-dir", str(self.config_dir), "--data-dir", str(self.data_dir),
-        ])
+        ]
+        if target_folder:
+            args.extend(["--target-folder", target_folder])
+        self._start(args)
         return {"ok": True}
 
     def start_conflict_resolution(self, op_id: str) -> dict[str, Any]:
@@ -88,11 +97,19 @@ class RunnerService(QObject):
         self.process.start(str(executable), args)
 
     def cancel_run(self) -> dict[str, Any]:
-        """Cancels running process safely."""
+        """Requests cooperative cancellation after the current atomic file operation finishes."""
         if not self.is_running:
             return {"ok": True, "message": "Процесс не запущен."}
-        self.process.terminate()
-        return {"ok": True, "message": "Команда остановки отправлена процессу."}
+        cancel_marker = self.data_dir.parent / "CANCEL"
+        try:
+            cancel_marker.parent.mkdir(parents=True, exist_ok=True)
+            cancel_marker.touch()
+        except OSError as exc:
+            return {"ok": False, "message": f"Не удалось создать сигнал остановки: {exc}"}
+        return {
+            "ok": True,
+            "message": "Остановка запрошена. Текущая операция с файлом завершится безопасно.",
+        }
 
     def _on_stdout(self, flush: bool = False) -> None:
         data = self._stdout + bytes(self.process.readAllStandardOutput())

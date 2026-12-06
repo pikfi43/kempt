@@ -66,6 +66,7 @@ class CrashRecoveryEngine:
         self,
         repository: JournalRepository | JournalConnection | Any,
         platform_inst: Platform | None = None,
+        quarantine_root: Path | None = None,
     ) -> None:
         if isinstance(repository, JournalConnection):
             self.conn = repository
@@ -78,6 +79,7 @@ class CrashRecoveryEngine:
             self.conn = getattr(repository, "conn", None)
 
         self.platform = platform_inst or get_platform()
+        self.quarantine_root = quarantine_root
         # Invariant I1: All file deletions delegate strictly through PurgeManager
         self.purge_manager = PurgeManager(platform_inst=self.platform)
 
@@ -223,12 +225,7 @@ class CrashRecoveryEngine:
                     self.repo.update_operation_state(op_id, OpState.VERIFIED)
                     self._publish_staging(staging, dst)
                     self.repo.update_operation_state(op_id, OpState.PUBLISHED)
-                    self._quarantine_source(src, op.run_id, op_id)
-                    self.repo.update_operation_state(op_id, OpState.COMMITTED)
-                    return RecoveryAction(
-                        op_id, tx_id, state, OpState.COMMITTED.value,
-                        RecoveryDecision.ROLL_FORWARD, "Staging hash verified; completed to commit",
-                    )
+                    return self._finish_published_source(op, state, "Staging hash verified; completed to commit")
                 with contextlib.suppress(Exception):
                     self.purge_manager.purge_file(staging, confirmed=True)
                 self.repo.update_operation_state(
@@ -242,12 +239,7 @@ class CrashRecoveryEngine:
             if not staging_exists and dst_exists:
                 if expected_hash and self._verify_hash(dst, expected_hash):
                     self.repo.update_operation_state(op_id, OpState.PUBLISHED)
-                    self._quarantine_source(src, op.run_id, op_id)
-                    self.repo.update_operation_state(op_id, OpState.COMMITTED)
-                    return RecoveryAction(
-                        op_id, tx_id, state, OpState.COMMITTED.value,
-                        RecoveryDecision.ROLL_FORWARD, "Destination verified; completed to commit",
-                    )
+                    return self._finish_published_source(op, state, "Destination verified; completed to commit")
                 self.repo.update_operation_state(
                     op_id, OpState.CONFLICT, error_msg="Crash recovery: destination hash mismatch"
                 )
@@ -261,21 +253,11 @@ class CrashRecoveryEngine:
             if staging_exists and staging is not None and not dst_exists:
                 self._publish_staging(staging, dst)
                 self.repo.update_operation_state(op_id, OpState.PUBLISHED)
-                self._quarantine_source(src, op.run_id, op_id)
-                self.repo.update_operation_state(op_id, OpState.COMMITTED)
-                return RecoveryAction(
-                    op_id, tx_id, state, OpState.COMMITTED.value,
-                    RecoveryDecision.ROLL_FORWARD, "Verified staging published and committed",
-                )
+                return self._finish_published_source(op, state, "Verified staging published and committed")
 
             if not staging_exists and dst_exists and (not expected_hash or self._verify_hash(dst, expected_hash)):
                 self.repo.update_operation_state(op_id, OpState.PUBLISHED)
-                self._quarantine_source(src, op.run_id, op_id)
-                self.repo.update_operation_state(op_id, OpState.COMMITTED)
-                return RecoveryAction(
-                    op_id, tx_id, state, OpState.COMMITTED.value,
-                    RecoveryDecision.ROLL_FORWARD, "Published target verified; committed",
-                )
+                return self._finish_published_source(op, state, "Published target verified; committed")
 
         # Rows 10, 11, 12, 13: PUBLISHED
         if state == OpState.PUBLISHED.value:
@@ -433,8 +415,39 @@ class CrashRecoveryEngine:
             dst.parent.mkdir(parents=True, exist_ok=True)
         self.platform.move_file_atomic(staging, dst)
 
+    def _finish_published_source(
+        self, op: OperationRecord, from_state: str, success_details: str
+    ) -> RecoveryAction:
+        """Safely quarantines source after publish, preserving user edits if modified."""
+        src = op.src
+        if self._path_exists(src):
+            unchanged = (
+                self._verify_hash(src, op.hash_blake3)
+                if op.hash_blake3
+                else self._verify_source_snapshot(src, op)
+            )
+            if not unchanged:
+                self.repo.update_operation_state(
+                    op.op_id,
+                    OpState.CONFLICT_SRC_CHANGED,
+                    error_msg="Crash recovery: source modified by user before quarantine",
+                )
+                return RecoveryAction(
+                    op.op_id, op.tx_id, from_state, OpState.CONFLICT_SRC_CHANGED.value,
+                    RecoveryDecision.CONFLICT_SRC_CHANGED, "Source modified; both preserved",
+                )
+            self._quarantine_source(src, op.run_id, op.op_id)
+        self.repo.update_operation_state(op.op_id, OpState.COMMITTED)
+        return RecoveryAction(
+            op.op_id, op.tx_id, from_state, OpState.COMMITTED.value,
+            RecoveryDecision.ROLL_FORWARD, success_details,
+        )
+
     def _build_quarantine_path(self, src: Path, run_id: str, op_id: str) -> Path:
-        q_dir = src.parent / ".kempt_quarantine" / run_id
+        if self.quarantine_root and self.platform.is_same_volume(src, self.quarantine_root):
+            q_dir = self.quarantine_root / run_id
+        else:
+            q_dir = src.parent / ".kempt_quarantine" / run_id
         return q_dir / f"{op_id}_{src.name}"
 
     def _move_to_quarantine_path(self, src: Path, quarantine_path: Path) -> None:

@@ -19,10 +19,12 @@ from kempt.core.config.loader import ConfigIO
 from kempt.core.document_sort import (
     DOCUMENT_FOLDERS,
     DocumentTopic,
+    extract_document_text,
     matching_topics,
     topic_from_document,
     topic_from_name,
 )
+from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.planner.planner import ExecutionPlan, PlannedMove
 from kempt.core.planner.policy import PolicyGuard
 from kempt.core.rules.templater import sanitize_filename_component
@@ -54,6 +56,8 @@ Category: TypeAlias = Literal[
     "video",
     "audio",
     "models",
+    "code",
+    "design",
     "review",
 ]
 EXTENSIONS: dict[Category, set[str]] = {
@@ -117,6 +121,50 @@ EXTENSIONS: dict[Category, set[str]] = {
     "video": {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".wmv", ".mpeg", ".mpg", ".mts"},
     "audio": {".mp3", ".flac", ".wav", ".ogg", ".opus", ".aac", ".m4a", ".wma", ".aiff"},
     "models": {".gguf", ".safetensors", ".onnx", ".ckpt", ".pt", ".pth", ".tflite"},
+    "code": {
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".xml",
+        ".sql",
+        ".html",
+        ".css",
+        ".sh",
+        ".ps1",
+        ".bat",
+        ".c",
+        ".cpp",
+        ".h",
+        ".rs",
+        ".go",
+        ".java",
+        ".kt",
+        ".cs",
+        ".ipynb",
+        ".db",
+        ".sqlite",
+    },
+    "design": {
+        ".psd",
+        ".ai",
+        ".fig",
+        ".sketch",
+        ".xd",
+        ".blend",
+        ".obj",
+        ".fbx",
+        ".stl",
+        ".3ds",
+        ".c4d",
+        ".indd",
+        ".eps",
+    },
 }
 CATEGORIES: dict[Category, tuple[str, tuple[str, ...]]] = {
     "documents": ("Документы и отчёты", ("Documents", "Документы", "Reports", "Отчёты")),
@@ -127,13 +175,30 @@ CATEGORIES: dict[Category, tuple[str, tuple[str, ...]]] = {
     "video": ("Видео", ("Videos", "Видео", "Video")),
     "audio": ("Музыка и аудио", ("Music", "Audio", "Музыка", "Аудио")),
     "models": ("Модели ИИ", ("AI_Models", "Models", "Модели")),
+    "code": ("Код и данные", ("Code", "Код", "Scripts", "Скрипты")),
+    "design": ("Дизайн и 3D", ("Design", "Дизайн", "3D")),
     "review": ("На проверку", ("_На проверку", "На проверку", "Review", "_Kempt_Trash")),
 }
+
+
+def extract_domain_from_url(url: str) -> str:
+    """Pure-string hostname extraction without importing network libraries (Contract 2)."""
+    if not url:
+        return ""
+    text = url.strip().lower()
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    host = text.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    host = host.split("@", 1)[-1].split(":", 1)[0]
+    if host.startswith("www."):
+        host = host[4:]
+    return host
 
 
 class ProjectRoute(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     keywords: list[str] = Field(min_length=1, max_length=20)
+    domains: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("name")
     @classmethod
@@ -188,6 +253,10 @@ class PersonalSettings(BaseModel):
     mode: Literal["auto", "dry-run"] = "auto"
     catch_up: bool = True
     min_age_minutes: int = Field(default=30, ge=0, le=1440)
+    on_ac_only: bool = False
+    idle_minutes: int = Field(default=0, ge=0, le=120)
+    skip_fullscreen: bool = False
+    max_gb: float = Field(default=10.0, gt=0.0, le=500.0)
     inboxes: list[Inbox] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
@@ -253,6 +322,7 @@ def build_personal_plan(
     run_id: str,
     pause_file: Path,
     returned_keys: set[str] | None = None,
+    l2_classifier: L2KNNClassifier | None = None,
 ) -> tuple[ExecutionPlan, int, int]:
     """Plan loose files and documents in explicitly configured document folders."""
     scanner = FileScanner(platform=platform, min_age_seconds=settings.min_age_minutes * 60)
@@ -260,6 +330,7 @@ def build_personal_plan(
     reserved: set[Path] = set()
     scanned = deferred = 0
     earliest = time.time() - settings.min_age_minutes * 60
+    max_bytes = int(settings.max_gb * 1024 * 1024 * 1024)
     for inbox in settings.inboxes:
         if not inbox.enabled:
             continue
@@ -272,6 +343,7 @@ def build_personal_plan(
         documents = root / inbox.routes["documents"] if inbox.routes.get("documents") else None
         nested = []
         if documents and any(inbox.document_folders.values()) and documents.exists():
+            l2_profile_id: str | None = None
             try:
                 check_inbox(documents, guard)
                 nested = sorted(
@@ -288,6 +360,7 @@ def build_personal_plan(
                 return plan, scanned, deferred
             scanned += 1
             name = meta.name.casefold()
+            l2_profile_id: str | None = None
             try:
                 info = meta.path.lstat()
             except OSError:
@@ -297,7 +370,7 @@ def build_personal_plan(
             if (
                 meta.is_cloud_placeholder
                 or meta.is_readonly
-                or info.st_ctime > earliest
+                or (settings.min_age_minutes > 0 and info.st_ctime > earliest)
                 or attributes & stat.FILE_ATTRIBUTE_SYSTEM
                 or name in {"desktop.ini", "thumbs.db"}
                 or name.startswith(("~", "$"))
@@ -327,6 +400,16 @@ def build_personal_plan(
             in_documents = meta.path.parent == documents
             review_reason = "Тип файла не определён." if category == "review" else None
             explanation = "По расширению файла."
+            source_domain = ""
+            l2_profile_id: str | None = None
+            try:
+                zone = platform.read_zone_identifier(meta.path)
+                if zone:
+                    source_domain = extract_domain_from_url(zone.host_url or zone.referrer_url)
+            except Exception:
+                source_domain = ""
+            doc_text = ""
+            l2_profile_id: str | None = None
             try:
                 if is_link(target) or (target.exists() and not target.is_dir()):
                     raise ValueError(f"Назначение недоступно или является ссылкой: {target}")
@@ -334,15 +417,40 @@ def build_personal_plan(
                     topic = topic_from_name(meta.path)
                     filename_topics = matching_topics(meta.path.stem)
                     evidence = "По названию"
-                    name = meta.path.stem.casefold()
+                    stem_lower = meta.path.stem.casefold()
                     projects = [
                         project
                         for project in inbox.projects
                         if any(
-                            re.search(r"(?<!\w)" + re.escape(word.casefold()) + r"(?!\w)", name)
+                            re.search(r"(?<!\w)" + re.escape(word.casefold()) + r"(?!\w)", stem_lower)
                             for word in project.keywords
                         )
+                        or (
+                            source_domain
+                            and any(
+                                source_domain == dom.casefold() or source_domain.endswith("." + dom.casefold())
+                                for dom in project.domains
+                            )
+                        )
                     ]
+                    if not projects and not platform.is_file_locked(meta.path):
+                        title, body = extract_document_text(meta.path, meta.size_bytes)
+                        doc_text = f"{title or ''} {body}".strip()
+                        if doc_text and inbox.projects:
+                            doc_lower = doc_text.casefold()
+                            projects = [
+                                project
+                                for project in inbox.projects
+                                if any(
+                                    re.search(
+                                        r"(?<!\w)" + re.escape(word.casefold()) + r"(?!\w)",
+                                        doc_lower,
+                                    )
+                                    for word in project.keywords
+                                )
+                            ]
+                            if len(projects) == 1:
+                                evidence = "По тексту документа"
                     if len(projects) == 1 and (
                         project_folder := inbox.document_folders.get("projects")
                     ):
@@ -354,13 +462,13 @@ def build_personal_plan(
                             raise ValueError(
                                 f"Папка проекта недоступна или является ссылкой: {target}"
                             )
-                        explanation = f"По названию: проект {projects[0].name}."
+                        explanation = f"{evidence}: проект {projects[0].name}."
                         topic = None
                     elif len(projects) > 1:
                         topic = None
                         filename_topics = {"projects", "reports"}
                         explanation = (
-                            "Несколько проектов подходят по названию. Общая папка документов."
+                            "Несколько проектов подходят по названию или тексту. Общая папка документов."
                         )
                     if (
                         not projects
@@ -368,7 +476,7 @@ def build_personal_plan(
                         and not platform.is_file_locked(meta.path)
                     ):
                         topic = topic_from_document(meta.path, meta.size_bytes)
-                        evidence = "По заголовку или началу текста"
+                        evidence = "По заголовку или тексту"
                     if not projects and topic and (child := inbox.document_folders.get(topic)):
                         target /= child
                         explanation = f"{evidence}: {DOCUMENT_FOLDERS[topic]}."
@@ -380,6 +488,44 @@ def build_personal_plan(
                         explanation = "В названии несколько тем. Оставлен в общей папке документов."
                     elif not projects:
                         explanation = "Тема не определена. Общая папка документов."
+                if l2_classifier is not None and (
+                    category == "review"
+                    or (category == "documents" and explanation.startswith("Тема не определена"))
+                ):
+                    pred = l2_classifier.predict(
+                        str(meta.path),
+                        content_sample=doc_text,
+                        size_bytes=meta.size_bytes,
+                        source_domain=source_domain,
+                        source_root=root,
+                    )
+                    if pred.project_id and pred.target_dir:
+                        prof = l2_classifier.projects.get(pred.project_id)
+                        prof_label = (prof.label or pred.project_id) if prof else pred.project_id
+                        candidate = Path(pred.target_dir)
+                        if not candidate.is_absolute():
+                            candidate = root / candidate
+                        if (
+                            pred.can_automate
+                            and root in candidate.parents
+                            and not is_link(candidate)
+                            and (not candidate.exists() or candidate.is_dir())
+                        ):
+                            target = candidate
+                            category = "documents" if category == "documents" else category
+                            review_reason = None
+                            l2_profile_id = pred.project_id
+                            pct = round(pred.similarity_score * 100)
+                            explanation = (
+                                f"Обученный профиль «{prof_label}» (сходство {pct}%, "
+                                f"Wilson {pred.wilson_confidence:.2f})."
+                            )
+                        elif pred.similarity_score >= 0.50 and category == "review":
+                            l2_profile_id = pred.project_id
+                            pct = round(pred.similarity_score * 100)
+                            review_reason = (
+                                f"Похоже на «{prof_label}» ({pct}%). Проверьте и подтвердите."
+                            )
                 if in_documents and (category != "documents" or target == documents):
                     plan.skipped_count += 1
                     continue
@@ -417,7 +563,9 @@ def build_personal_plan(
                 plan.policy_blocks.append(str(exc))
                 plan.skipped_count += 1
                 continue
-            if len(plan.planned_moves) >= MAX_MOVES:
+            if len(plan.planned_moves) >= MAX_MOVES or (
+                plan.total_bytes + meta.size_bytes > max_bytes and plan.planned_moves
+            ):
                 deferred += 1
                 continue
             reserved.add(dst)
@@ -431,6 +579,7 @@ def build_personal_plan(
                     category,
                     review_reason=review_reason,
                     explanation=explanation,
+                    l2_profile_id=l2_profile_id,
                 )
             )
             plan.total_bytes += meta.size_bytes

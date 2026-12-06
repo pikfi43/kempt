@@ -8,9 +8,14 @@ Invariants:
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
 from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
 
 
 def wilson_lower_bound(positive: int, total: int, z: float = 1.96) -> float:
@@ -46,8 +51,9 @@ def extract_features(
     path: str,
     content_sample: str = "",
     size_bytes: int = 0,
+    source_domain: str = "",
 ) -> dict[str, float]:
-    """Extracts normalized TF vector from file path, extension, and content text."""
+    """Extracts normalized TF + char-4gram + domain vector from file path, extension, and content."""
     tokens: list[str] = []
 
     # Path & filename tokens
@@ -56,6 +62,8 @@ def extract_features(
     for p in parts:
         if len(p) >= 2:
             tokens.append(f"token:{p}")
+            if len(p) >= 5:
+                tokens.append(f"stem:{p[:5]}")
 
     # Extension token
     if "." in path:
@@ -63,12 +71,22 @@ def extract_features(
         tokens.append(f"ext:{ext}")
         tokens.append(f"ext:{ext}")  # double weight for extension
 
-    # Content tokens (up to first 500 words)
+    # Zone.Identifier origin domain (high-signal context)
+    if source_domain:
+        dom = source_domain.strip().lower()
+        if dom:
+            tokens.append(f"domain:{dom}")
+            tokens.append(f"domain:{dom}")
+            tokens.append(f"domain:{dom}")
+
+    # Content tokens (up to first 4096 chars, Russian + English morphology-friendly stems)
     if content_sample:
-        c_parts = re.split(r"[\s,;:.()\[\]{}'\"=]+", content_sample[:4096].lower())
+        c_parts = re.split(r"[\s,;:.()\[\]{}'\"=/?!—–\-]+", content_sample[:4096].lower())
         for cp in c_parts:
             if 3 <= len(cp) <= 25 and cp.isalnum():
                 tokens.append(f"word:{cp}")
+                if len(cp) >= 5:
+                    tokens.append(f"stem:{cp[:5]}")
 
     # Size bucket
     if size_bytes > 0:
@@ -78,10 +96,11 @@ def extract_features(
     if not tokens:
         return {}
 
-    # Count frequencies
+    # Count frequencies (exact tokens weight 1.0; morphological stems weight 0.5)
     counts: dict[str, float] = {}
     for t in tokens:
-        counts[t] = counts.get(t, 0.0) + 1.0
+        w = 0.5 if t.startswith("stem:") else 1.0
+        counts[t] = counts.get(t, 0.0) + w
 
     # L2 normalize
     norm_sq = sum(v * v for v in counts.values())
@@ -103,12 +122,27 @@ def cosine_similarity(v1: dict[str, float], v2: dict[str, float]) -> float:
     return max(0.0, min(1.0, dot))
 
 
+def _norm_root(root: str | Path | None) -> str:
+    if not root:
+        return ""
+    return str(Path(root)).replace("/", "\\").rstrip("\\").casefold()
+
+
+def scoped_profile_id(source_root: str | Path, rel_label: str) -> str:
+    """Returns a collision-free profile ID scoped to a specific inbox root."""
+    norm = _norm_root(source_root)
+    digest = sha256(norm.encode("utf-8")).hexdigest()[:12]
+    return f"{digest}::{rel_label}"
+
+
 @dataclass
 class ProjectProfile:
     """Statistical profile of a project with centroid and exemplar vectors."""
 
     project_id: str
     target_dir: str
+    source_root: str = ""
+    label: str = ""
     centroid: dict[str, float] = field(default_factory=dict)
     exemplars: list[dict[str, float]] = field(default_factory=list)
     total_decisions: int = 0
@@ -171,12 +205,43 @@ class L2KNNClassifier:
         self.alpha = alpha  # Weight between centroid (alpha) and top exemplar (1 - alpha)
         self.threshold = threshold  # Baseline similarity threshold
         self.projects: dict[str, ProjectProfile] = {}
+        # Maps op_id or review item_id -> project_id ONLY for actual L2 model predictions
+        self.tracked_predictions: dict[str, str] = {}
 
-    def register_project(self, project_id: str, target_dir: str) -> ProjectProfile:
-        """Registers a project profile."""
-        profile = ProjectProfile(project_id=project_id, target_dir=target_dir)
+    def register_project(
+        self,
+        project_id: str,
+        target_dir: str,
+        source_root: str = "",
+        label: str = "",
+    ) -> ProjectProfile:
+        """Registers a project profile, optionally scoped to a specific inbox root."""
+        profile = ProjectProfile(
+            project_id=project_id,
+            target_dir=target_dir,
+            source_root=_norm_root(source_root),
+            label=label or project_id,
+        )
         self.projects[project_id] = profile
         return profile
+
+    def track_prediction(self, ref_id: str, project_id: str) -> None:
+        """Records that an operation or review item originated from an L2 prediction."""
+        if ref_id and project_id in self.projects:
+            self.tracked_predictions[ref_id] = project_id
+            if len(self.tracked_predictions) > 5000:
+                oldest = next(iter(self.tracked_predictions))
+                self.tracked_predictions.pop(oldest, None)
+
+    def resolve_prediction_feedback(self, ref_id: str | None, accepted: bool) -> bool:
+        """Updates Wilson stats ONLY if ref_id was an actual L2 model prediction."""
+        if not ref_id:
+            return False
+        pid = self.tracked_predictions.pop(ref_id, None)
+        if pid and pid in self.projects:
+            self.projects[pid].record_outcome(accepted)
+            return True
+        return False
 
     def add_training_sample(
         self,
@@ -184,15 +249,18 @@ class L2KNNClassifier:
         path: str,
         content_sample: str = "",
         size_bytes: int = 0,
+        source_domain: str = "",
     ) -> None:
         """Trains the project with an exemplar file."""
         if project_id not in self.projects:
             raise KeyError(f"Project '{project_id}' is not registered")
 
         profile = self.projects[project_id]
-        features = extract_features(path, content_sample, size_bytes)
+        features = extract_features(path, content_sample, size_bytes, source_domain)
         if features:
             profile.exemplars.append(features)
+            if len(profile.exemplars) > 200:
+                profile.exemplars = profile.exemplars[-200:]
             profile.update_centroid()
 
     def record_feedback(self, project_id: str, accepted: bool) -> None:
@@ -205,9 +273,11 @@ class L2KNNClassifier:
         path: str,
         content_sample: str = "",
         size_bytes: int = 0,
+        source_domain: str = "",
+        source_root: str | Path | None = None,
     ) -> L2Prediction:
-        """Predicts best matching project for a file candidate."""
-        features = extract_features(path, content_sample, size_bytes)
+        """Predicts best matching project for a file candidate (isolated per inbox root when set)."""
+        features = extract_features(path, content_sample, size_bytes, source_domain)
         if not features or not self.projects:
             return L2Prediction(
                 project_id=None,
@@ -219,11 +289,14 @@ class L2KNNClassifier:
                 reason="No features or registered projects",
             )
 
+        expected_root = _norm_root(source_root)
         best_project: ProjectProfile | None = None
         best_score = 0.0
 
         for profile in self.projects.values():
             if not profile.exemplars:
+                continue
+            if expected_root and profile.source_root != expected_root:
                 continue
 
             # Centroid similarity
@@ -281,3 +354,72 @@ class L2KNNClassifier:
             is_demoted=best_project.is_demoted,
             reason=reason,
         )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": 2,
+            "alpha": self.alpha,
+            "threshold": self.threshold,
+            "tracked_predictions": self.tracked_predictions,
+            "projects": {
+                pid: {
+                    "project_id": p.project_id,
+                    "target_dir": p.target_dir,
+                    "source_root": p.source_root,
+                    "label": p.label or p.project_id,
+                    "centroid": p.centroid,
+                    "exemplars": p.exemplars,
+                    "total_decisions": p.total_decisions,
+                    "successful_decisions": p.successful_decisions,
+                    "history_window": p.history_window,
+                    "is_demoted": p.is_demoted,
+                }
+                for pid, p in self.projects.items()
+            },
+        }
+
+    def save(self, path: Path) -> None:
+        """Atomically persists learned L2 profiles to disk."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        payload = json.dumps(self.to_dict(), ensure_ascii=False)
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(path)
+
+    @classmethod
+    def load(cls, path: Path) -> L2KNNClassifier:
+        """Loads persisted L2 profiles from disk, or returns an empty classifier."""
+        if not path.is_file():
+            return cls()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls()
+        clf = cls(
+            alpha=float(data.get("alpha", 0.60)),
+            threshold=float(data.get("threshold", 0.50)),
+        )
+        clf.tracked_predictions = {
+            str(k): str(v) for k, v in (data.get("tracked_predictions") or {}).items()
+        }
+        for pid, raw in (data.get("projects") or {}).items():
+            prof = ProjectProfile(
+                project_id=str(raw.get("project_id", pid)),
+                target_dir=str(raw.get("target_dir", "")),
+                source_root=_norm_root(raw.get("source_root", "")),
+                label=str(raw.get("label") or raw.get("project_id") or pid),
+                centroid={str(k): float(v) for k, v in (raw.get("centroid") or {}).items()},
+                exemplars=[
+                    {str(k): float(v) for k, v in ex.items()}
+                    for ex in (raw.get("exemplars") or [])
+                ],
+                total_decisions=int(raw.get("total_decisions", 0)),
+                successful_decisions=int(raw.get("successful_decisions", 0)),
+                history_window=[bool(x) for x in (raw.get("history_window") or [])],
+                is_demoted=bool(raw.get("is_demoted", False)),
+            )
+            clf.projects[pid] = prof
+        return clf

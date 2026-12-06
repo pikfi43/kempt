@@ -22,6 +22,7 @@ from kempt.core.db.connection import open_journal
 from kempt.core.db.index_db import IndexDatabase
 from kempt.core.db.repository import JournalRepository
 from kempt.core.inspect import DetectorEngine, FileInspector
+from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.models.config import (
     KemptConfig,
     JobConfig,
@@ -103,7 +104,11 @@ class KemptRunner:
 
         # Core subsystems
         self.tx_engine = TransactionEngine(repository=self.repo, platform_inst=self.platform)
-        self.recovery_engine = CrashRecoveryEngine(repository=self.repo, platform_inst=self.platform)
+        self.recovery_engine = CrashRecoveryEngine(
+            repository=self.repo,
+            platform_inst=self.platform,
+            quarantine_root=self.tx_engine.quarantine_root,
+        )
         self.inspector = FileInspector(index_db=self.index_db, detectors=DetectorEngine())
         self.policy_guard = PolicyGuard(platform_inst=self.platform)
 
@@ -128,31 +133,34 @@ class KemptRunner:
             on_ac = getattr(conds, "power_ac_only", False)
         if on_ac:
             try:
-                is_ac, pct = self.platform.get_system_power_status()
-                if not is_ac:
-                    return False, f"System running on battery power ({pct}% remaining). AC power required."
-            except Exception:
-                pass
+                power = self.platform.get_power_status()
+                if not power.is_ac_online:
+                    return (
+                        False,
+                        f"System running on battery power ({power.battery_percent}% remaining). AC power required.",
+                    )
+            except Exception as exc:
+                self.emit_event("warning", message=f"Power status check failed: {exc}")
 
         # 2. User Idle Check
         idle_min = getattr(conds, "idle_minutes", 0)
         idle_sec = getattr(conds, "user_idle_seconds", idle_min * 60)
         if idle_sec > 0:
             try:
-                idle = self.platform.get_user_idle_seconds()
+                idle = self.platform.get_idle_seconds()
                 if idle < idle_sec:
                     return False, f"User active ({idle:.1f}s idle < {idle_sec}s required)."
-            except Exception:
-                pass
+            except Exception as exc:
+                self.emit_event("warning", message=f"Idle status check failed: {exc}")
 
         # 3. Fullscreen App Check
         skip_fs = getattr(conds, "skip_fullscreen", False) or getattr(conds, "fullscreen_suppress", False)
         if skip_fs:
             try:
-                if self.platform.is_fullscreen_app_active():
+                if self.platform.is_fullscreen_active():
                     return False, "Fullscreen application or game active."
-            except Exception:
-                pass
+            except Exception as exc:
+                self.emit_event("warning", message=f"Fullscreen check failed: {exc}")
 
         return True, None
 
@@ -169,7 +177,11 @@ class KemptRunner:
             job = JobConfig(
                 id=PERSONAL_JOB,
                 sources=[PERSONAL_JOB],
-                conditions=SystemConditionsConfig(on_ac=False, idle_minutes=0, skip_fullscreen=False),
+                conditions=SystemConditionsConfig(
+                    on_ac=personal.on_ac_only,
+                    idle_minutes=personal.idle_minutes,
+                    skip_fullscreen=personal.skip_fullscreen,
+                ),
             )
         elif not job:
             # Fallback to default job definition if not explicitly declared in jobs.toml
@@ -185,6 +197,12 @@ class KemptRunner:
                 return ExitCode.ERROR
 
         pause_file = self.data_dir.parent / "PAUSE"
+        cancel_file = self.data_dir.parent / "CANCEL"
+        if cancel_file.exists():
+            try:
+                self.tx_engine.purge_manager.purge_file(cancel_file, confirmed=True)
+            except Exception:
+                pass
         if not job.enabled or pause_file.exists():
             self.emit_event("run_skipped", reason="Уборка приостановлена или задание отключено.")
             return ExitCode.WARNING_SKIP
@@ -210,7 +228,19 @@ class KemptRunner:
 
             # 2. Crash recovery check on startup
             if mode == "auto":
-                report = self.recovery_engine.recover()
+                search_roots: list[Path] = []
+                if personal is not None:
+                    for inbox in personal.inboxes:
+                        root = Path(inbox.path)
+                        search_roots.append(root)
+                        for folder in filter(None, inbox.routes.values()):
+                            search_roots.append(root / folder)
+                else:
+                    for dest in self.config.destinations_cfg.destinations:
+                        d_path = getattr(dest, "root", None) or getattr(dest, "path", None)
+                        if d_path:
+                            search_roots.append(Path(d_path))
+                report = self.recovery_engine.recover(search_roots=search_roots or None)
                 if report and report.recovered_count > 0:
                     self.emit_event("crash_recovery", count=report.recovered_count)
                 if report.conflicts or report.desyncs:
@@ -299,14 +329,26 @@ class KemptRunner:
             # 6. Build Plan
             deferred = 0
             scanned = len(scanned_files)
+            l2: L2KNNClassifier | None = None
+            l2_dirty = False
+            l2_path = self.data_dir / "l2_profiles.json"
             if personal is not None:
                 returned = {row["item_id"] for row in self.journal_conn.fetchall(
                     "SELECT item_id FROM review_queue WHERE reason = ? AND status = 'rejected'", (RETURNED,),
                 )}
-                plan, scanned, deferred = build_personal_plan(personal, self.platform, self.policy_guard, run_id, pause_file, returned)
+                l2 = L2KNNClassifier.load(l2_path)
+                plan, scanned, deferred = build_personal_plan(
+                    personal,
+                    self.platform,
+                    self.policy_guard,
+                    run_id,
+                    pause_file,
+                    returned,
+                    l2_classifier=l2 if l2.projects else None,
+                )
             else:
                 plan = planner.build_plan(scanned_files, run_id=run_id)
-            if pause_file.exists():
+            if pause_file.exists() or cancel_file.exists():
                 self.emit_event("run_skipped", reason="Уборка остановлена до перемещения файлов.")
                 return ExitCode.WARNING_SKIP
             for reason in dict.fromkeys(plan.policy_blocks):
@@ -342,7 +384,7 @@ class KemptRunner:
 
                 # Execute planned moves
                 for move in plan.planned_moves:
-                    if pause_file.exists():
+                    if pause_file.exists() or cancel_file.exists():
                         deferred += len(plan.planned_moves) - moves_executed - errors
                         break
                     try:
@@ -365,6 +407,9 @@ class KemptRunner:
                         )
                         moves_executed += 1
                         reviewed += move.rule_id == "review"
+                        if l2 is not None and move.l2_profile_id:
+                            l2.track_prediction(op.op_id, move.l2_profile_id)
+                            l2_dirty = True
                         if move.review_reason:
                             try:
                                 key = personal_file_key(move.dst, move.dst.lstat())
@@ -373,6 +418,9 @@ class KemptRunner:
                                         item_id=key, op_id=op.op_id, src_path=str(move.src),
                                         proposed_dst=str(move.dst), reason=move.review_reason,
                                     ))
+                                if l2 is not None and move.l2_profile_id:
+                                    l2.track_prediction(key, move.l2_profile_id)
+                                    l2_dirty = True
                             except (OSError, sqlite3.Error) as exc:
                                 self.emit_event("warning", message=str(exc))
                         self.emit_event("tx_state", op_id=op.op_id, state="COMMITTED", src=str(move.src), dst=str(move.dst))
@@ -391,6 +439,12 @@ class KemptRunner:
                     else:
                         self.tx_engine.commit_transaction(tx_id)
                     tx_id = None
+
+                if l2 is not None and l2_dirty:
+                    try:
+                        l2.save(l2_path)
+                    except Exception as exc:
+                        self.emit_event("warning", message=f"Не удалось сохранить историю прогнозов L2: {exc}")
 
                 # Enqueue review items to journal.db
                 for rev in plan.review_items:
@@ -442,7 +496,7 @@ class KemptRunner:
                 errors=errors,
                 deferred=deferred,
                 warnings=len(set(plan.policy_blocks)),
-                paused=pause_file.exists(),
+                paused=pause_file.exists() or cancel_file.exists(),
             )
 
             if errors:
@@ -467,6 +521,11 @@ class KemptRunner:
             self.emit_event("error", message=f"Run failed: {e}")
             return ExitCode.ERROR
         finally:
+            if cancel_file.exists():
+                try:
+                    self.tx_engine.purge_manager.purge_file(cancel_file, confirmed=True)
+                except Exception:
+                    pass
             # Release single writer mutex
             try:
                 mutex.release()

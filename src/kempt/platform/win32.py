@@ -531,8 +531,9 @@ class Win32Platform:
         hr = shell32.SHQueryUserNotificationState(ctypes.byref(state))
         if hr != 0:
             return False
-        # QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4, QUNS_APP=7
-        return state.value in (2, 3, 4, 7)
+        # QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4
+        # Deliberately excludes QUNS_APP=7 (normal UWP/Windows 11 foreground app).
+        return state.value in (2, 3, 4)
 
     def set_background_priority(self, enable: bool = True) -> None:
         mode = PROCESS_MODE_BACKGROUND_BEGIN if enable else PROCESS_MODE_BACKGROUND_END

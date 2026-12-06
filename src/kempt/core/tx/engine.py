@@ -277,10 +277,23 @@ class TransactionEngine:
         run_id: str,
     ) -> OperationRecord:
         """Executes a transactional move, choosing intra- or cross-volume protocol."""
-        src_path = Path(src).resolve()
-        dst_path = Path(dst).resolve()
+        raw_src = Path(src)
+        raw_dst = Path(dst)
 
-        # Invariant I11: Reparse points & symlinks omission
+        # Invariant I11: Check reparse points & symlinks BEFORE resolve() so symlinks
+        # cannot be silently dereferenced into moving their target.
+        if self.platform.is_reparse_point(raw_src):
+            raise ReparsePointError(f"Invariant I11: Source is reparse point: {raw_src}", path=raw_src)
+        if not hasattr(self.platform, "nodes"):
+            for ancestor in (*raw_src.parents, raw_dst, *raw_dst.parents):
+                if ancestor.exists() and self.platform.is_reparse_point(ancestor):
+                    raise ReparsePointError(
+                        f"Invariant I11: Path component is reparse point: {ancestor}", path=ancestor
+                    )
+
+        src_path = raw_src.resolve()
+        dst_path = raw_dst.resolve()
+
         if self.platform.is_reparse_point(src_path):
             raise ReparsePointError(f"Invariant I11: Source is reparse point: {src_path}", path=src_path)
 
@@ -417,6 +430,7 @@ class TransactionEngine:
         if not hasattr(self.platform, "nodes"):
             dst.parent.mkdir(parents=True, exist_ok=True)
 
+        published = False
         try:
             # --- Phase 2: COPYING ---
             self.repository.update_operation_state(op.op_id, OpState.COPYING)
@@ -463,6 +477,7 @@ class TransactionEngine:
 
             # --- Phase 5: PUBLISHED ---
             self.platform.move_file_atomic(staging_path, dst)
+            published = True
             self.repository.update_operation_state(op.op_id, OpState.PUBLISHED)
             op.state = OpState.PUBLISHED.value
 
@@ -473,12 +488,28 @@ class TransactionEngine:
                 quarantine_path.parent.mkdir(parents=True, exist_ok=True)
             self.platform.move_file_atomic(src, quarantine_path)
 
-            self.repository.update_operation_state(op.op_id, OpState.COMMITTED)
+            try:
+                self.repository.update_operation_state(op.op_id, OpState.COMMITTED)
+            except Exception as exc:
+                raise JournalUpdateError(
+                    f"Файл опубликован и исходник в карантине, но журнал не обновлён: {dst}"
+                ) from exc
             op.state = OpState.COMMITTED.value
             op.updated_at = utc_now_iso()
             return op
 
         except Exception as e:
+            if published:
+                # Destination is ALREADY published on disk; NEVER mark ABORTED so
+                # CrashRecoveryEngine can deterministically reconcile src/quarantine.
+                op.error_msg = str(e)
+                op.updated_at = utc_now_iso()
+                with contextlib.suppress(Exception):
+                    self.repository.update_operation_state(
+                        op.op_id, OpState.PUBLISHED, error_msg=str(e)
+                    )
+                raise
+
             # Clean up staging file if present (Invariant I1: delegated to PurgeManager)
             if self._file_exists(staging_path):
                 with contextlib.suppress(Exception):

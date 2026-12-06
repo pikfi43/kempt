@@ -38,6 +38,7 @@ class PlannedMove:
     is_cross_volume: bool = False
     review_reason: str | None = None
     explanation: str = ""
+    l2_profile_id: str | None = None
 
 
 @dataclass(slots=True)

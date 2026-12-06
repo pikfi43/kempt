@@ -9,6 +9,7 @@ import click
 
 from kempt.core.config.loader import get_default_data_dir
 from kempt.core.db.connection import open_journal
+from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.models.records import RollbackTarget, utc_now_iso
 from kempt.core.personal import personal_file_key
 from kempt.core.personal_review import RETURNED
@@ -96,6 +97,18 @@ def rollback_cmd(
                    status=excluded.status,resolved_at=excluded.resolved_at""",
                 (key, str(result.restored_to), RETURNED, now, now),
             )
+        l2_path = dt_dir / "l2_profiles.json"
+        if l2_path.is_file():
+            try:
+                l2 = L2KNNClassifier.load(l2_path)
+                updated = False
+                for result in summary.results:
+                    if result.status == "ROLLED_BACK":
+                        updated = l2.resolve_prediction_feedback(result.op_id, accepted=False) or updated
+                if updated:
+                    l2.save(l2_path)
+            except Exception:
+                pass
     finally:
         mutex.release()
         conn.close()

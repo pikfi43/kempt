@@ -1,0 +1,35 @@
+name: Kempt Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Kempt with GUI and dev dependencies
+        run: pip install -e ".[gui,dev]"
+
+      - name: Ruff static analysis
+        run: ruff check src tests
+
+      - name: Import-Linter architecture contracts
+        run: lint-imports
+
+      - name: Security scan (Bandit)
+        run: bandit -r src/kempt -ll
+
+      - name: Full test suite with coverage
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest --cov=kempt --cov-report=term-missing

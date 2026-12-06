@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QCloseEvent, QColor, QIcon
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
     QWebEngineProfile,
@@ -21,7 +21,14 @@ from PySide6.QtWebEngineCore import (
     QWebEngineUrlRequestInterceptor,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QSystemTrayIcon,
+    QWidget,
+)
 
 from kempt.core.config.loader import get_default_config_dir, get_default_data_dir
 from kempt.gui.bridge import KemptBridge
@@ -94,11 +101,79 @@ class MainWindow(QMainWindow):
         self.view.load(QUrl.fromLocalFile(str(frontend_index.resolve())))
 
         self.setCentralWidget(self.view)
+        self._force_quit = False
+        self.tray_icon: QSystemTrayIcon | None = None
+        self._setup_tray(icon_path)
+
+    def _setup_tray(self, icon_path: Path) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(self)
+        if icon_path.exists():
+            tray.setIcon(QIcon(str(icon_path)))
+        else:
+            tray.setIcon(self.windowIcon())
+        tray.setToolTip("Kempt — умный планировщик файлов")
+
+        menu = QMenu(self)
+        open_act = QAction("Открыть Kempt", self)
+        open_act.triggered.connect(self._restore_from_tray)
+        menu.addAction(open_act)
+
+        preview_act = QAction("Проверить файлы", self)
+        preview_act.triggered.connect(lambda: self._tray_run(True))
+        menu.addAction(preview_act)
+
+        cleanup_act = QAction("Убрать сейчас", self)
+        cleanup_act.triggered.connect(lambda: self._tray_run(False))
+        menu.addAction(cleanup_act)
+
+        menu.addSeparator()
+        quit_act = QAction("Выход", self)
+        quit_act.triggered.connect(self._quit_app)
+        menu.addAction(quit_act)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray_icon = tray
+
+    def _restore_from_tray(self) -> None:
+        self.showNormal()
+        self.activateWindow()
+        self.raise_()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._restore_from_tray()
+
+    def _tray_run(self, dry_run: bool) -> None:
+        self._restore_from_tray()
+        self.bridge.personal_run(dry_run)
+
+    def _quit_app(self) -> None:
+        if self.bridge.runner_svc.is_running:
+            self._restore_from_tray()
+            QMessageBox.information(self, "Kempt", "Дождитесь окончания операции перед выходом.")
+            return
+        self._force_quit = True
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.bridge.runner_svc.is_running:
             event.ignore()
             QMessageBox.information(self, "Kempt", "Дождитесь окончания операции перед закрытием окна.")
+            return
+        if self.tray_icon is not None and not self._force_quit and self.isVisible():
+            event.ignore()
+            self.hide()
             return
         super().closeEvent(event)
 
@@ -118,14 +193,21 @@ class MainWindow(QMainWindow):
             pass
 
 
-def run_gui(config_dir: Path | str | None = None, data_dir: Path | str | None = None) -> int:
+def run_gui(
+    config_dir: Path | str | None = None,
+    data_dir: Path | str | None = None,
+    minimized: bool = False,
+) -> int:
     """Entry point for Kempt GUI."""
     app = QApplication.instance()
     if not app:
         app = QApplication(sys.argv)
 
     window = MainWindow(config_dir=config_dir, data_dir=data_dir)
-    window.show()
+    if minimized and window.tray_icon is not None:
+        window.hide()
+    else:
+        window.show()
     return app.exec()
 
 

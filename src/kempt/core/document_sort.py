@@ -1,4 +1,4 @@
-"""Conservative topic matching for documents in a personal inbox."""
+"""Conservative yet content-aware topic matching for documents in a personal inbox."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import re
 from itertools import islice
 from pathlib import Path
 from typing import Literal, TypeAlias
+
+from charset_normalizer import from_bytes
 
 from kempt.core.inspect.s2.docs import extract_document_metadata
 
@@ -20,28 +22,35 @@ DOCUMENT_FOLDERS: dict[DocumentTopic, str] = {
 }
 TOPIC_PATTERNS: dict[DocumentTopic, re.Pattern[str]] = {
     "reports": re.compile(
-        r"\b(?:отч[её]т(?:ы|а|ность)?|reports?|протокол\s+аудита|анализ\s+производительности|performance\s+analysis)\b"
+        r"\b(?:отч[её]т(?:ы|а|у|ом|е|ов|ность)?|reports?|протокол\s+аудита|анализ\s+производительности|performance\s+analysis|сводка|summary\s+report)\b"
     ),
     "projects": re.compile(
-        r"\b(?:проект(?:ы|а)?(?!\s+(?:договора|соглашения))|project(?:s)?|roadmap|дорожная\s+карта|техническое\s+задание|тз|спецификация|specification|project\s+plan)\b"
+        r"\b(?:проект(?:ы|а|у|ом|е|ов)?(?!\s+(?:договора|соглашения))|project(?:s)?|roadmap|дорожная\s+карта|техническое\s+задание|тз|спецификация|specification|project\s+plan|архитектура)\b"
     ),
     "contracts": re.compile(
-        r"\b(?:договор(?:а|ы)?|контракт(?:а|ы)?|соглашение|допсоглашение|contract|agreement|nda)\b"
+        r"\b(?:договор(?:а|ы|у|ом|е|ов)?|контракт(?:а|ы|у|ом|е)?|соглашени[еяю]|допсоглашени[еяю]|акт\s+выполненных\s+работ|contract|agreement|nda|оферта)\b"
     ),
     "finance": re.compile(
-        r"\b(?:чек(?:и)?(?!\s+лист)|квитанция|сч[её]т\s+фактура|сч[её]т\s+на\s+оплату|сч[её]т|кассовый\s+чек|invoice|receipt)\b"
+        r"\b(?:чек(?:и|а|у|ов)?(?!\s+лист)|квитанци[яию]|сч[её]т\s+фактура|сч[её]т\s+на\s+оплату|сч[её]т|кассовый\s+чек|плат[её]жн\w+|накладн\w+|invoice|receipt|billing|statement)\b"
     ),
     "study": re.compile(
-        r"\b(?:лекция|лекции|конспект|дипломная\s+работа|курсовая|лабораторная\s+работа|syllabus|lecture|coursework)\b"
+        r"\b(?:лекци[яию]|конспект(?:ы|а)?|дипломн\w+\s+работ\w+|курсов\w+|лабораторн\w+\s+работ\w+|реферат|семинар|билеты\s+к\s+экзамену|syllabus|lecture|coursework|homework)\b"
     ),
     "guides": re.compile(
-        r"\b(?:инструкция|руководство|памятка|чек\s+лист|учебное\s+пособие|handbook|user\s+guide|manual|tutorial|checklist|guide)\b"
+        r"\b(?:инструкци[яию]|руководств[оау]|памятк[аиу]|чек\s+лист|учебное\s+пособие|справочник|handbook|user\s+guide|manual|tutorial|checklist|guide|readme)\b"
     ),
 }
 
+TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".rtf"}
+OFFICE_PDF_EXTENSIONS = {".pdf", ".docx", ".docm", ".xlsx", ".xlsm", ".pptx"}
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"[_./–—-]+", " ", text.casefold())
+
 
 def matching_topics(text: str) -> set[DocumentTopic]:
-    normalized = re.sub(r"[_./–—-]+", " ", text.casefold())
+    normalized = _normalize(text)
     return {topic for topic, pattern in TOPIC_PATTERNS.items() if pattern.search(normalized)}
 
 
@@ -54,22 +63,64 @@ def topic_from_name(path: Path) -> DocumentTopic | None:
     return _match_topic(path.stem)
 
 
-def topic_from_document(path: Path, size: int) -> DocumentTopic | None:
-    """Use a document title or opening lines when its filename gives no signal."""
-    if path.suffix.casefold() in (".txt", ".md"):
+def decode_text_bytes(raw: bytes) -> str:
+    """Decodes text bytes with UTF-8 fast path and charset-normalizer fallback (e.g. cp1251)."""
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        best = from_bytes(raw).best()
+        if best is not None:
+            return str(best)
+        return raw.decode("cp1251", errors="replace")
+
+
+def extract_document_text(path: Path, size: int) -> tuple[str | None, str]:
+    """Extracts (title, body_preview) from text, PDF, or Office documents."""
+    ext = path.suffix.casefold()
+    if ext in TEXT_EXTENSIONS:
         try:
             with path.open("rb") as stream:
-                preview = stream.read(4096).decode("utf-8-sig", errors="replace")
+                raw = stream.read(8192)
+            return None, decode_text_bytes(raw)
         except OSError:
-            return None
-    elif size <= 8 * 1024 * 1024 and path.suffix.casefold() in (".pdf", ".docx", ".xlsx", ".pptx"):
+            return None, ""
+    if size <= 16 * 1024 * 1024 and ext in OFFICE_PDF_EXTENSIONS:
         metadata = extract_document_metadata(path)
         if metadata is None:
-            return None
-        if metadata.title and (topic := _match_topic(metadata.title)):
-            return topic
-        preview = metadata.text_preview or ""
-    else:
+            return None, ""
+        return metadata.title, metadata.text_preview or ""
+    return None, ""
+
+
+def topic_from_document(path: Path, size: int) -> DocumentTopic | None:
+    """Determine document topic from title, headings, or weighted body text signals."""
+    title, preview = extract_document_text(path, size)
+    if title and (topic := _match_topic(title)):
+        return topic
+    if not preview:
         return None
+
+    # 1. Strong signal: opening headings (first 2 non-empty lines)
     headings = (line.strip("# *\t") for line in preview.splitlines() if line.strip())
-    return _match_topic(" ".join(islice(headings, 2))[:180])
+    opening = " ".join(islice(headings, 2))[:240]
+    if opening and (topic := _match_topic(opening)):
+        return topic
+
+    # 2. Supporting signal: weighted keyword counts across the body preview
+    normalized_body = _normalize(preview[:4000])
+    scores: dict[DocumentTopic, int] = {}
+    for topic, pattern in TOPIC_PATTERNS.items():
+        matches = pattern.findall(normalized_body)
+        if matches:
+            scores[topic] = len(matches)
+    if not scores:
+        return None
+
+    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    top_topic, top_score = ranked[0]
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    if top_score >= 2 and top_score >= runner_up * 2:
+        return top_topic
+    return None

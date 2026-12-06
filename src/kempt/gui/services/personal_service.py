@@ -11,6 +11,7 @@ from typing import Any
 from PySide6.QtCore import QStandardPaths
 
 from kempt.core.document_sort import DOCUMENT_FOLDERS
+from kempt.core.ml.l2_knn import L2KNNClassifier, wilson_lower_bound
 from kempt.core.personal import (
     CATEGORIES,
     CONFIG_FILE,
@@ -80,6 +81,45 @@ class PersonalService:
         task = personal_task_status(settings, self.config_dir, self.data_dir)
         history = self.history()
         review_groups = self.review()
+        l2 = L2KNNClassifier.load(self.data_dir / "l2_profiles.json")
+        total_moved = sum(
+            int((item.get("stats") or {}).get("moves") or item.get("committed") or 0)
+            for item in history
+            if item.get("mode") == "auto"
+        )
+        l2_profile_list = [
+            {
+                "id": pid,
+                "label": prof.label or pid,
+                "source_root": prof.source_root,
+                "samples": len(prof.exemplars),
+                "total_decisions": prof.total_decisions,
+                "successful_decisions": prof.successful_decisions,
+                "wilson_pct": round(
+                    wilson_lower_bound(prof.successful_decisions, prof.total_decisions) * 100
+                ),
+                "is_demoted": prof.is_demoted,
+            }
+            for pid, prof in l2.projects.items()
+        ]
+        suggested_targets: dict[str, list[str]] = {}
+        for inbox in settings.inboxes:
+            targets: list[str] = []
+            for cat_id, folder in inbox.routes.items():
+                if folder and cat_id != "review" and folder not in targets:
+                    targets.append(folder)
+            if docs := inbox.routes.get("documents"):
+                for topic_folder in inbox.document_folders.values():
+                    if topic_folder:
+                        rel = f"{docs}/{topic_folder}"
+                        if rel not in targets:
+                            targets.append(rel)
+                if proj_dir := inbox.document_folders.get("projects"):
+                    for proj in inbox.projects:
+                        rel = f"{docs}/{proj_dir}/{proj.name}"
+                        if rel not in targets:
+                            targets.append(rel)
+            suggested_targets[inbox.path] = targets
         return {
             "ok": True,
             "settings": settings.model_dump(mode="json"),
@@ -95,6 +135,11 @@ class PersonalService:
             ),
             "recovery_conflicts": len(self.conflicts()),
             "review_count": sum(group["count"] for group in review_groups),
+            "total_moved": total_moved,
+            "l2_profiles": len(l2.projects),
+            "l2_samples": sum(len(p.exemplars) for p in l2.projects.values()),
+            "l2_profile_list": l2_profile_list,
+            "suggested_targets": suggested_targets,
             "document_topics": DOCUMENT_FOLDERS,
             "categories": [
                 {"id": key, "label": label, "extensions": sorted(EXTENSIONS.get(key, set()))}
@@ -234,6 +279,20 @@ class PersonalService:
                     item["stats"] = json.loads(raw) if raw else {}
                 result.append(item)
             return result
+
+    def run_operations(self, run_id: str) -> list[dict[str, Any]]:
+        """Returns committed operations for a single run (read-only) for per-file inspection/rollback."""
+        journal = self.data_dir / "journal.db"
+        if not journal.is_file():
+            return []
+        with closing(sqlite3.connect(f"{journal.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT op_id, src_path, dst_path, file_size, state, created_at
+                   FROM operations WHERE run_id = ? ORDER BY created_at ASC LIMIT 200""",
+                (run_id,),
+            )
+            return [dict(row) for row in rows]
 
     def conflicts(self) -> list[dict[str, str]]:
         journal = self.data_dir / "journal.db"

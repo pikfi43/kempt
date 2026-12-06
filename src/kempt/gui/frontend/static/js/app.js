@@ -32,10 +32,46 @@ function call(method, ...args) {
   });
 }
 
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 1024) return (bytes || 0) + " Б";
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " КБ";
+  return (bytes / (1024 * 1024)).toFixed(1).replace(".", ",") + " МБ";
+}
+
+function fileExt(name) {
+  const idx = name.lastIndexOf(".");
+  return idx > 0 ? name.slice(idx).toUpperCase() : "ФАЙЛ";
+}
+
+function shortTarget(fullPath) {
+  const parts = String(fullPath || "").replaceAll("/", "\\").split("\\").filter(Boolean);
+  return parts.length >= 2 ? parts.slice(-2).join(" / ") : fullPath;
+}
+
+function showToast(message, error = false) {
+  const container = $("toast-container");
+  if (!container || !message) return;
+  const el = node("div", message, error ? "toast error" : "toast");
+  container.append(el);
+  setTimeout(() => el.remove(), error ? 6000 : 4200);
+}
+
 function notify(message = "", error = false) {
-  $("notice").textContent = message;
-  $("notice").hidden = !message;
-  $("notice").classList.toggle("error", error);
+  if (!message) {
+    $("notice").textContent = "";
+    $("notice").hidden = true;
+    $("notice").classList.remove("error");
+    return;
+  }
+  if (error) {
+    $("notice").textContent = message;
+    $("notice").hidden = false;
+    $("notice").classList.add("error");
+    showToast(message, true);
+  } else {
+    $("notice").hidden = true;
+    showToast(message, false);
+  }
 }
 
 function showError(error) {
@@ -89,6 +125,17 @@ function renderStatus() {
   }
   const reviewTab = document.querySelector('[data-view="review"]');
   reviewTab.setAttribute("aria-label", "На проверку, файлов " + state.data.review_count);
+  const badge = $("review-badge");
+  if (badge) {
+    badge.textContent = number.format(state.data.review_count || 0);
+    badge.hidden = !(state.data.review_count > 0);
+  }
+  if ($("kpi-moved")) $("kpi-moved").textContent = number.format(state.data.total_moved || 0);
+  if ($("kpi-review")) $("kpi-review").textContent = number.format(state.data.review_count || 0);
+  if ($("kpi-l2")) $("kpi-l2").textContent = number.format(state.data.l2_profiles || 0);
+  if ($("kpi-guard")) $("kpi-guard").textContent = paused ? "Пауза" : state.data.recovery_conflicts ? "Конфликт" : "Активна";
+  if ($("onboarding-card")) $("onboarding-card").hidden = Boolean(last);
+  renderLearnedProfiles();
   $("pause-label").textContent = paused ? "Возобновить Kempt" : "Остановить Kempt";
   $("pause-description").textContent = paused ? "Ручная и ежедневная уборка на паузе." : "Ставит ручную и ежедневную уборку на паузу.";
   if (state.data.recovery_conflicts && !state.action) {
@@ -133,6 +180,35 @@ function fillSchedule() {
   $("schedule-at").value = settings.at;
   $("schedule-mode").value = settings.mode;
   $("catch-up").checked = settings.catch_up;
+  if ($("cond-ac")) $("cond-ac").checked = Boolean(settings.on_ac_only);
+  if ($("cond-fullscreen")) $("cond-fullscreen").checked = Boolean(settings.skip_fullscreen);
+}
+
+function renderLearnedProfiles() {
+  const card = $("l2-card");
+  const list = $("l2-profiles-list");
+  if (!card || !list) return;
+  const profiles = state.data?.l2_profile_list || [];
+  card.hidden = profiles.length === 0;
+  if (!profiles.length) return;
+  $("l2-summary-pill").textContent = "Профилей: " + number.format(profiles.length);
+  list.replaceChildren();
+  for (const prof of profiles) {
+    const row = node("div", undefined, "ops-row");
+    const info = node("div");
+    info.append(
+      node("strong", prof.label),
+      node("p", prof.source_root, "small path"),
+    );
+    const metrics = node("span",
+      `Примеров: ${number.format(prof.samples)} · Проверок: ${number.format(prof.total_decisions)} · Точность Wilson: ${prof.wilson_pct}%`,
+      "small",
+    );
+    const pill = node("span", prof.is_demoted ? "Понижен" : prof.wilson_pct >= 98 ? "Авто" : "Обучается",
+      prof.wilson_pct >= 98 && !prof.is_demoted ? "pill active" : "pill");
+    row.append(info, metrics, pill);
+    list.append(row);
+  }
 }
 
 function renderInboxes() {
@@ -183,10 +259,11 @@ function renderInboxes() {
     });
     exclude.append(patterns);
     details.append(node("p", "Введите имя подпапки. Пустое поле оставляет эту категорию на месте.", "small"), routes);
-    if (Object.keys(item.document_folders || {}).length) {
+    const hasDocFolders = Object.keys(item.document_folders || {}).length > 0;
+    if (hasDocFolders) {
       const documentRules = node("div", undefined, "document-rules");
-      documentRules.append(node("h3", "Подпапки документов"));
-      documentRules.append(node("p", "Тема определяется по имени, заголовку или началу текста. Если тема неясна, файл останется в общей папке документов.", "small"));
+      documentRules.append(node("h3", "Подпапки документов и проекты"));
+      documentRules.append(node("p", "Тема определяется по имени, заголовку и тексту документа (PDF, Word, Excel, TXT). Для проектов можно указать домены через «|».", "small"));
       const fields = node("div", undefined, "routes");
       for (const [topic, labelText] of Object.entries(state.data.document_topics)) {
         const wrapper = node("div", undefined, "route");
@@ -201,21 +278,36 @@ function renderInboxes() {
         fields.append(wrapper);
       }
       documentRules.append(fields);
-      const projectRules = node("label", "Проекты и ключевые слова", "exclude small");
+      const projectRules = node("label", "Проекты, ключевые слова и домены", "exclude small");
       const projectText = node("textarea");
       projectText.rows = 3;
-      projectText.placeholder = "ORION: orion, орион\nУчёба: college";
-      projectText.value = (item.projects || []).map((project) => project.name + ": " + project.keywords.join(", ")).join("\n");
+      projectText.placeholder = "ORION: orion, орион | orion.local\nУчёба: college, лекция";
+      projectText.value = (item.projects || []).map((project) => {
+        const words = project.keywords.join(", ");
+        const doms = (project.domains || []).length ? " | " + project.domains.join(", ") : "";
+        return project.name + ": " + words + doms;
+      }).join("\n");
       projectText.addEventListener("input", () => {
         item.projects = projectText.value.split("\n").filter((line) => line.trim()).map((line) => {
           const split = line.indexOf(":");
-          return { name: split < 0 ? line.trim() : line.slice(0, split).trim(),
-            keywords: split < 0 ? [] : line.slice(split + 1).split(",").map((word) => word.trim()).filter(Boolean) };
+          const name = split < 0 ? line.trim() : line.slice(0, split).trim();
+          const rhs = split < 0 ? "" : line.slice(split + 1);
+          const [kwPart, domPart = ""] = rhs.split("|");
+          return {
+            name,
+            keywords: kwPart.split(",").map((word) => word.trim()).filter(Boolean),
+            domains: domPart.split(",").map((dom) => dom.trim()).filter(Boolean),
+          };
         });
       });
       projectRules.append(projectText);
-      documentRules.append(projectRules, node("p", "По одному проекту на строку. Файлы с ключевым словом в названии попадут в Документы / Проекты / название проекта.", "small"));
+      documentRules.append(projectRules, node("p", "По одному проекту на строку. Поддерживается поиск по имени, тексту документа и сайту скачивания.", "small"));
       details.append(documentRules);
+    } else {
+      details.append(button("＋ Включить разбор документов и проектов", () => {
+        item.document_folders = structuredClone(state.data.document_topics);
+        renderInboxes();
+      }));
     }
     details.append(exclude);
     card.append(header, details);
@@ -247,6 +339,8 @@ async function save(kind) {
       at: $("schedule-at").value,
       mode: $("schedule-mode").value,
       catch_up: $("catch-up").checked,
+      on_ac_only: $("cond-ac") ? $("cond-ac").checked : false,
+      skip_fullscreen: $("cond-fullscreen") ? $("cond-fullscreen").checked : false,
     });
   } else {
     if (!$("min-age").reportValidity()) return;
@@ -290,6 +384,8 @@ async function start(dryRun) {
   $("run-state").textContent = "Выполняется";
   $("run-summary").textContent = "Читаем выбранные папки…";
   $("run-panel").hidden = false;
+  if ($("run-progress")) $("run-progress").hidden = false;
+  if ($("cancel-run")) $("cancel-run").hidden = false;
   notify();
   updateControls();
   try {
@@ -311,7 +407,13 @@ function onEvent(raw) {
   }
   if (event.type === "decision" && state.action !== "rollback") {
     const row = node("tr");
-    row.append(node("td", event.file), node("td", event.destination), node("td", event.reason || "По правилу сортировки"));
+    const fileCell = node("td", shortTarget(event.file));
+    fileCell.title = event.file;
+    const dstCell = node("td", shortTarget(event.destination));
+    dstCell.title = event.destination;
+    const reasonCell = node("td");
+    reasonCell.append(node("span", event.reason || "По правилу сортировки", "reason-pill"));
+    row.append(fileCell, dstCell, reasonCell);
     $("plan").append(row);
     $("plan-container").hidden = false;
   } else if (event.type === "run_finished") {
@@ -327,6 +429,8 @@ function onEvent(raw) {
 function onFinished(code) {
   const action = state.action;
   state.action = null;
+  if ($("run-progress")) $("run-progress").hidden = true;
+  if ($("cancel-run")) $("cancel-run").hidden = true;
   updateControls();
   if (action === "review") {
     notify(state.reviewMessage || "Операция завершилась без ответа.", code !== 0);
@@ -381,15 +485,42 @@ async function refreshReview() {
     open.disabled = Boolean(item.error);
     header.append(title, open);
     card.append(header);
+    const listId = "targets-" + item.root.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const datalist = document.createElement("datalist");
+    datalist.id = listId;
+    for (const suggestion of state.data?.suggested_targets?.[item.root] || []) {
+      const opt = document.createElement("option");
+      opt.value = suggestion;
+      datalist.append(opt);
+    }
+    card.append(datalist);
     for (const file of item.files) {
       const row = node("div", undefined, "review-row");
       const text = node("div", undefined, "review-details");
-      text.append(node("strong", file.name), node("p", file.reason, "small"));
+      const metaRow = node("div", undefined, "file-meta-row");
+      metaRow.append(
+        node("span", fileExt(file.name), "ext-pill"),
+        node("strong", file.name),
+        node("span", formatBytes(file.size), "small"),
+      );
+      text.append(metaRow, node("p", file.reason, "small"));
       if (file.original) {
         const origin = node("p", "Исходное место " + file.original, "small path");
         text.append(origin);
       }
       const actions = node("div", undefined, "actions");
+      const moveBox = node("div", undefined, "move-learn");
+      const targetInput = node("input");
+      targetInput.setAttribute("list", listId);
+      targetInput.placeholder = "Выберите или введите папку";
+      const moveBtn = button("Переместить + запомнить", () => {
+        const folder = targetInput.value.trim();
+        if (!folder) { notify("Укажите подпапку для перемещения.", true); return; }
+        reviewMoveLearn(item, file, folder).catch(showError);
+      });
+      moveBtn.dataset.reviewAction = "move";
+      moveBox.append(targetInput, moveBtn);
+      actions.append(moveBox);
       for (const [action, label, style] of [
         ["confirm", "Подтвердить", "primary"],
         ["return", "Вернуть назад", ""],
@@ -407,6 +538,20 @@ async function refreshReview() {
     root.append(card);
   }
   updateControls();
+}
+
+async function reviewMoveLearn(inbox, file, targetFolder) {
+  if (state.action) return;
+  state.action = "review";
+  state.reviewMessage = "";
+  updateControls();
+  try {
+    await call("personal_review_move", inbox.root, file.path, file.key, targetFolder);
+  } catch (error) {
+    state.action = null;
+    updateControls();
+    throw error;
+  }
 }
 
 async function reviewAction(action, inbox, file) {
@@ -449,13 +594,22 @@ async function refreshHistory() {
   }
   const root = $("history-items");
   root.replaceChildren();
-  if (!items.length) root.append(node("p", "Запусков пока нет.", "empty"));
-  for (const item of items) {
-    const card = node("article", undefined, "card current-card");
+  const query = ($("history-search")?.value || "").trim().toLowerCase();
+  const filtered = query
+    ? items.filter((item) => JSON.stringify(item).toLowerCase().includes(query))
+    : items;
+  if (!filtered.length) root.append(node("p", query ? "Ничего не найдено." : "Запусков пока нет.", "empty"));
+  for (const item of filtered) {
+    const card = node("article", undefined, "card");
+    const top = node("div", undefined, "current-card");
     const content = node("div");
     const time = new Date(item.started_at);
     const date = Number.isFinite(time.getTime()) ? time.toLocaleString("ru") : item.started_at;
-    const names = { "review-return": "Возврат с проверки", "restore-old-sorted": "Перенос из прежней папки" };
+    const names = {
+      "review-return": "Возврат с проверки",
+      "review-move": "Перемещение + обучение",
+      "restore-old-sorted": "Перенос из прежней папки",
+    };
     content.append(node("h2", names[item.job_name] || (item.mode === "auto" || item.mode === "manual" ? "Уборка" : "Проверка")));
     const status = { completed: "Завершено", aborted: "С ошибками", running: "В процессе", recovered: "Восстановлено" };
     content.append(node("p", date + " · " + (status[item.status] || item.status), "small"));
@@ -468,9 +622,38 @@ async function refreshHistory() {
       content.append(node("p", parts.join(" · "), "small"));
     }
     if (item.error_msg) content.append(node("p", item.error_msg, "small path"));
-    card.append(content);
+    top.append(content);
+    const btnGroup = node("div", undefined, "actions");
+    const opsBox = node("div", undefined, "ops-list");
+    opsBox.hidden = true;
     if (item.committed > 0 && item.status !== "running") {
-      card.append(button("Вернуть файлы", async () => {
+      btnGroup.append(button("Файлы", async () => {
+        if (!opsBox.hidden) { opsBox.hidden = true; return; }
+        const ops = await call("personal_run_operations", item.run_id);
+        opsBox.replaceChildren();
+        for (const op of ops) {
+          const row = node("div", undefined, "ops-row");
+          row.append(node("span", op.src_path + " → " + op.dst_path, "small path"));
+          if (op.state === "COMMITTED") {
+            row.append(button("Вернуть файл", async () => {
+              if (state.action) return;
+              state.action = "rollback";
+              updateControls();
+              try {
+                await call("personal_rollback_file", op.dst_path);
+                notify("Возвращаем файл…");
+              } catch (error) {
+                state.action = null;
+                updateControls();
+                showError(error);
+              }
+            }));
+          }
+          opsBox.append(row);
+        }
+        opsBox.hidden = false;
+      }));
+      btnGroup.append(button("Вернуть все", async () => {
         if (state.action) return;
         if (!await confirmAction("Вернуть файлы?", "Kempt попробует вернуть файлы из этого запуска на исходные места. Занятые места сохранятся.", "Вернуть файлы")) return;
         state.action = "rollback";
@@ -485,6 +668,8 @@ async function refreshHistory() {
         }
       }));
     }
+    top.append(btnGroup);
+    card.append(top, opsBox);
     root.append(card);
   }
 }
@@ -500,6 +685,13 @@ $("save-schedule").addEventListener("click", () => save("schedule").catch(showEr
 $("toggle-pause").addEventListener("click", () => togglePause().catch(showError));
 $("windows-startup").addEventListener("change", () => toggleStartup().catch(showError));
 $("refresh-history").addEventListener("click", () => refreshHistory().catch(showError));
+if ($("history-search")) $("history-search").addEventListener("input", () => refreshHistory().catch(showError));
+if ($("cancel-run")) $("cancel-run").addEventListener("click", () => call("run_cancel").then((r) => notify(r.message)).catch(showError));
+window.addEventListener("keydown", (e) => {
+  if (!e.ctrlKey || e.altKey || e.shiftKey) return;
+  const views = { "1": "home", "2": "sources", "3": "review", "4": "history" };
+  if (views[e.key]) { e.preventDefault(); show(views[e.key]); }
+});
 
 if (typeof qt === "undefined") {
   notify("Откройте рабочий интерфейс через Kempt.bat.", true);

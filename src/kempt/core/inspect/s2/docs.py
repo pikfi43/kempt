@@ -1,6 +1,7 @@
 """S2 Specialized Extractor for Documents (PDF, Office docx/xlsx/pptx).
 
-Reads metadata from zip XML structures without external heavyweight dependencies.
+Reads metadata and bounded text previews from OpenXML zip structures and PDFs
+without external heavyweight dependencies.
 """
 
 from __future__ import annotations
@@ -11,57 +12,121 @@ from pathlib import Path
 
 from kempt.core.models.metadata import DocumentMetadata
 
+MAX_CORE_XML_BYTES = 65_536
+MAX_BODY_XML_BYTES = 512 * 1024  # 512 KiB zip-bomb guard per XML entry
+MAX_TEXT_PREVIEW_CHARS = 4_000
+
+
+def _read_bounded_zip_entry(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes | None:
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        return None
+    if info.file_size > max_bytes:
+        return None
+    with zf.open(info) as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        return None
+    return data
+
+
+def _extract_xml_text(xml_bytes: bytes, max_chars: int = MAX_TEXT_PREVIEW_CHARS) -> str:
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        return ""
+    chunks: list[str] = []
+    total = 0
+    for text in root.itertext():
+        cleaned = text.strip()
+        if not cleaned:
+            continue
+        chunks.append(cleaned)
+        total += len(cleaned) + 1
+        if total >= max_chars:
+            break
+    return " ".join(chunks)[:max_chars].strip()
+
+
+def _extract_office_text_preview(zf: zipfile.ZipFile, ext: str) -> str | None:
+    parts: list[str] = []
+    remaining = MAX_TEXT_PREVIEW_CHARS
+    if ext in (".docx", ".docm"):
+        entries = ["word/document.xml"]
+    elif ext in (".xlsx", ".xlsm"):
+        entries = ["xl/sharedStrings.xml"]
+    elif ext in (".pptx", ".pptm"):
+        slides = sorted(
+            name for name in zf.namelist()
+            if name.startswith("ppt/slides/slide") and name.endswith(".xml")
+        )[:3]
+        entries = slides
+    else:
+        entries = []
+
+    for entry in entries:
+        if remaining <= 0:
+            break
+        raw = _read_bounded_zip_entry(zf, entry, MAX_BODY_XML_BYTES)
+        if not raw:
+            continue
+        text = _extract_xml_text(raw, max_chars=remaining)
+        if text:
+            parts.append(text)
+            remaining -= len(text) + 1
+
+    joined = "\n".join(parts).strip()
+    return joined[:MAX_TEXT_PREVIEW_CHARS] if joined else None
+
 
 def extract_office_metadata(path: Path) -> DocumentMetadata | None:
-    """Reads core.xml metadata from Office OpenXML zip files (docx, xlsx, pptx)."""
+    """Reads core.xml metadata and bounded body text from Office OpenXML files."""
     try:
         if not zipfile.is_zipfile(path):
             return None
 
         with zipfile.ZipFile(path, "r") as zf:
-            core = zf.getinfo("docProps/core.xml")
-            if core.file_size > 65536:
-                return None
-            with zf.open(core) as stream:
-                core_xml_data = stream.read(65537)
-            if len(core_xml_data) > 65536:
-                return None
-            root = ET.fromstring(core_xml_data)
-
-            # XML namespaces
-            ns = {
-                "cp": "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
-                "dc": "http://purl.org/dc/elements/1.1/",
-                "dcterms": "http://purl.org/dc/terms/",
-            }
-
-            title_elem = root.find("dc:title", ns)
-            author_elem = root.find("dc:creator", ns)
-
-            title = title_elem.text if title_elem is not None and title_elem.text else None
-            author = author_elem.text if author_elem is not None and author_elem.text else None
+            title: str | None = None
+            author: str | None = None
+            core_xml_data = _read_bounded_zip_entry(zf, "docProps/core.xml", MAX_CORE_XML_BYTES)
+            if core_xml_data:
+                root = ET.fromstring(core_xml_data)
+                ns = {
+                    "cp": "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
+                    "dc": "http://purl.org/dc/elements/1.1/",
+                    "dcterms": "http://purl.org/dc/terms/",
+                }
+                title_elem = root.find("dc:title", ns)
+                author_elem = root.find("dc:creator", ns)
+                title = title_elem.text if title_elem is not None and title_elem.text else None
+                author = author_elem.text if author_elem is not None and author_elem.text else None
 
             ext = path.suffix.lower()
             doc_type_map = {
                 ".docx": "word",
+                ".docm": "word",
                 ".xlsx": "excel",
+                ".xlsm": "excel",
                 ".pptx": "powerpoint",
             }
+            preview = _extract_office_text_preview(zf, ext)
 
             return DocumentMetadata(
                 doc_type=doc_type_map.get(ext, "office"),
                 title=title,
                 author=author,
+                text_preview=preview,
             )
     except Exception:
         return None
 
 
 def extract_pdf_metadata(path: Path) -> DocumentMetadata | None:
-    """Extracts basic PDF metadata (Title, Author, page count)."""
-    # 1. Try pypdf if installed
+    """Extracts PDF metadata (Title, Author, page count) and multi-page text preview."""
     try:
         from pypdf import PdfReader
+
         reader = PdfReader(str(path))
         num_pages = len(reader.pages)
         title = None
@@ -70,12 +135,18 @@ def extract_pdf_metadata(path: Path) -> DocumentMetadata | None:
             title = reader.metadata.title
             author = reader.metadata.author
 
-        # Extract text preview from first page (up to 500 chars)
-        preview = None
-        if num_pages > 0:
-            first_page_text = reader.pages[0].extract_text()
-            if first_page_text:
-                preview = first_page_text[:500].strip()
+        # Extract text preview from up to first 3 pages (bounded to 4000 chars)
+        chunks: list[str] = []
+        total = 0
+        for page in reader.pages[:3]:
+            page_text = page.extract_text() or ""
+            cleaned = page_text.strip()
+            if cleaned:
+                chunks.append(cleaned)
+                total += len(cleaned) + 1
+                if total >= MAX_TEXT_PREVIEW_CHARS:
+                    break
+        preview = "\n".join(chunks)[:MAX_TEXT_PREVIEW_CHARS].strip() if chunks else None
 
         return DocumentMetadata(
             doc_type="pdf",
@@ -87,7 +158,7 @@ def extract_pdf_metadata(path: Path) -> DocumentMetadata | None:
     except Exception:
         pass
 
-    # 2. Fast fallback: parse PDF trailer / header directly
+    # Fast fallback: verify PDF header directly
     try:
         with path.open("rb") as f:
             header = f.read(1024)
@@ -101,7 +172,7 @@ def extract_pdf_metadata(path: Path) -> DocumentMetadata | None:
 def extract_document_metadata(path: Path) -> DocumentMetadata | None:
     """Dispatches document extraction based on extension."""
     ext = path.suffix.lower()
-    if ext in (".docx", ".xlsx", ".pptx"):
+    if ext in (".docx", ".docm", ".xlsx", ".xlsm", ".pptx"):
         return extract_office_metadata(path)
     if ext == ".pdf":
         return extract_pdf_metadata(path)

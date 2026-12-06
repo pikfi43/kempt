@@ -15,6 +15,7 @@ from kempt.core.config.loader import (
 from kempt.core.models.config import KemptConfig
 from kempt.core.personal import CONFIG_FILE, PERSONAL_JOB, load_personal
 from kempt.core.runner import ExitCode, KemptRunner
+from kempt.platform.notifications import notify_run_completed
 
 
 @click.command(name="run")
@@ -76,9 +77,19 @@ def run_cmd(
             sys.exit(0)
         mode = personal.mode
 
+    finished_stats: dict[str, int] = {}
+
+    def _on_event(event: object) -> None:
+        if getattr(event, "type", None) == "run_finished":
+            data = getattr(event, "data", None) or {}
+            finished_stats["moves"] = int(data.get("moves", 0) or 0)
+            finished_stats["to_review"] = int(data.get("to_review", 0) or 0)
+            finished_stats["errors"] = int(data.get("errors", 0) or 0)
+        click.echo(event.to_jsonl())  # type: ignore[attr-defined]
+
     runner = KemptRunner(
         config=config, data_dir=dt_dir,
-        event_callback=lambda event: click.echo(event.to_jsonl()),
+        event_callback=_on_event,
     )
 
     exit_code = runner.execute_job(
@@ -87,5 +98,12 @@ def run_cmd(
         stream_jsonl=(events == "jsonl"),
         personal=personal,
     )
+
+    if scheduled and finished_stats:
+        notify_run_completed(
+            moved=finished_stats.get("moves", 0),
+            to_review=finished_stats.get("to_review", 0),
+            errors=finished_stats.get("errors", 0),
+        )
 
     sys.exit(0 if scheduled and exit_code in (ExitCode.WARNING_SKIP, ExitCode.REVIEW_PENDING) else exit_code)

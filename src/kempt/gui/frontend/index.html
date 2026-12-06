@@ -15,7 +15,7 @@
     <nav aria-label="Разделы">
       <button data-view="home" aria-current="page"><span class="glyph" aria-hidden="true">&#xE80F;</span>Главная</button>
       <button data-view="sources"><span class="glyph" aria-hidden="true">&#xE8B7;</span>Папки и правила</button>
-      <button data-view="review"><span class="glyph" aria-hidden="true">&#xE7B8;</span>На проверку</button>
+      <button data-view="review"><span class="glyph" aria-hidden="true">&#xE7B8;</span><span>На проверку</span><span class="nav-badge" id="review-badge" hidden>0</span></button>
       <button data-view="history"><span class="glyph" aria-hidden="true">&#xE81C;</span>История</button>
     </nav>
     <div class="sidebar-controls">
@@ -28,6 +28,20 @@
     <section id="home">
       <h1>Уборка файлов</h1>
       <p class="subtitle">Разложите файлы с Рабочего стола и из Загрузок по своим папкам.</p>
+      <div class="kpi-strip" aria-label="Сводка">
+        <div class="kpi-tile"><span class="kpi-label">Разобрано файлов</span><strong class="kpi-value" id="kpi-moved">0</strong></div>
+        <div class="kpi-tile"><span class="kpi-label">На проверке</span><strong class="kpi-value" id="kpi-review">0</strong></div>
+        <div class="kpi-tile"><span class="kpi-label">Обученных профилей</span><strong class="kpi-value" id="kpi-l2">0</strong></div>
+        <div class="kpi-tile"><span class="kpi-label">Защита</span><strong class="kpi-value" id="kpi-guard">Активна</strong></div>
+      </div>
+      <article class="card onboarding-card" id="onboarding-card" hidden>
+        <div class="card-top"><h2>Быстрый старт за 3 шага</h2><span class="pill active">Безопасный режим</span></div>
+        <div class="onboarding-steps">
+          <div class="step-chip"><span class="step-num">1</span><span>Проверьте папки назначения</span></div>
+          <div class="step-chip"><span class="step-num">2</span><span>Нажмите «Проверить файлы» без переноса</span></div>
+          <div class="step-chip"><span class="step-num">3</span><span>Включите ежедневную уборку</span></div>
+        </div>
+      </article>
       <div class="dashboard">
         <article class="card action-card">
           <div class="card-icon glyph" aria-hidden="true">&#xE71C;</div>
@@ -57,12 +71,21 @@
             <label>Действие<select id="schedule-mode"><option value="auto">Разложить файлы</option><option value="dry-run">Только проверить</option></select></label>
           </div>
           <label class="small check"><input type="checkbox" id="catch-up"> Запустить после пропуска</label>
+          <label class="small check"><input type="checkbox" id="cond-ac"> Только при питании от сети</label>
+          <label class="small check"><input type="checkbox" id="cond-fullscreen"> Пропускать в полноэкранном режиме / играх</label>
           <p class="small" id="next-run"></p>
           <button id="save-schedule" disabled>Сохранить расписание</button>
         </article>
       </div>
       <article class="card" id="run-panel" hidden>
-        <div class="card-top"><h2 id="run-title">Результат проверки</h2><span class="pill" id="run-state"></span></div>
+        <div class="card-top">
+          <h2 id="run-title">Результат проверки</h2>
+          <div class="actions">
+            <button id="cancel-run" class="danger" hidden>Остановить</button>
+            <span class="pill" id="run-state"></span>
+          </div>
+        </div>
+        <div class="progress-bar" id="run-progress" hidden><div class="progress-fill"></div></div>
         <p id="run-summary"></p>
         <div id="run-warnings"></div>
         <div id="plan-container" class="table-scroll" hidden>
@@ -83,6 +106,16 @@
         <button class="primary" id="save-folders" disabled>Сохранить правила</button>
       </div>
       <div id="inboxes"></div>
+      <article class="card" id="l2-card" hidden>
+        <div class="card-top">
+          <div>
+            <h2>Обученные профили</h2>
+            <p class="small">Примеры добавляются через «Переместить + запомнить» в разделе «На проверку». Автоматизация включается только при подтверждённой точности ≥ 98%.</p>
+          </div>
+          <span class="pill" id="l2-summary-pill">0 профилей</span>
+        </div>
+        <div id="l2-profiles-list" class="ops-list"></div>
+      </article>
     </section>
     <section id="review" hidden>
       <h1>На проверку</h1>
@@ -90,12 +123,19 @@
       <div id="review-folders"></div>
     </section>
     <section id="history" hidden>
-      <div class="heading-row"><h1>История</h1><button id="refresh-history">Обновить</button></div>
+      <div class="heading-row">
+        <h1>История</h1>
+        <div class="actions">
+          <input type="search" id="history-search" placeholder="Поиск по истории…" aria-label="Поиск по истории">
+          <button id="refresh-history">Обновить</button>
+        </div>
+      </div>
       <p class="subtitle">Ручные и ежедневные запуски. Перемещённые файлы можно вернуть на прежнее место, если оно свободно.</p>
       <div id="recovery-conflicts"></div>
       <div id="history-items"></div>
     </section>
   </main>
+  <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
   <dialog id="confirm">
     <form method="dialog">
       <h2 id="confirm-title"></h2>
