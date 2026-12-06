@@ -1,0 +1,283 @@
+"""L2 Trainable Classifier: kNN and Centroid matching with Wilson lower bound confidence.
+
+Invariants:
+    I8: High-risk or low-confidence decisions route to Review queue.
+    I9: Offline core: pure mathematical calculations without network dependencies.
+    Automated execution requires Wilson lower bound p_lb >= 0.98.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+
+def wilson_lower_bound(positive: int, total: int, z: float = 1.96) -> float:
+    """Calculates Wilson score lower bound confidence for a Bernoulli parameter.
+
+    Formula:
+        p_lb = (p_hat + z^2/(2n) - z * sqrt((p_hat*(1-p_hat)/n) + z^2/(4n^2))) / (1 + z^2/n)
+
+    Args:
+        positive: Number of successful classifications (not rolled back or rejected).
+        total: Total number of decisions made for this project/category.
+        z: Quantile for confidence level (1.96 corresponds to 95% confidence).
+
+    Returns:
+        float: Lower bound confidence in range [0.0, 1.0].
+    """
+    if total <= 0:
+        return 0.0
+
+    p_hat = float(positive) / float(total)
+    z2 = z * z
+    n = float(total)
+
+    denominator = 1.0 + (z2 / n)
+    center = p_hat + (z2 / (2.0 * n))
+    variance = (p_hat * (1.0 - p_hat) / n) + (z2 / (4.0 * n * n))
+    spread = z * math.sqrt(max(0.0, variance))
+
+    return max(0.0, min(1.0, (center - spread) / denominator))
+
+
+def extract_features(
+    path: str,
+    content_sample: str = "",
+    size_bytes: int = 0,
+) -> dict[str, float]:
+    """Extracts normalized TF vector from file path, extension, and content text."""
+    tokens: list[str] = []
+
+    # Path & filename tokens
+    clean_path = path.replace("\\", "/").lower()
+    parts = [p for p in re.split(r"[/._\-\s]+", clean_path) if p]
+    for p in parts:
+        if len(p) >= 2:
+            tokens.append(f"token:{p}")
+
+    # Extension token
+    if "." in path:
+        ext = path.rsplit(".", 1)[-1].lower()
+        tokens.append(f"ext:{ext}")
+        tokens.append(f"ext:{ext}")  # double weight for extension
+
+    # Content tokens (up to first 500 words)
+    if content_sample:
+        c_parts = re.split(r"[\s,;:.()\[\]{}'\"=]+", content_sample[:4096].lower())
+        for cp in c_parts:
+            if 3 <= len(cp) <= 25 and cp.isalnum():
+                tokens.append(f"word:{cp}")
+
+    # Size bucket
+    if size_bytes > 0:
+        bucket = int(math.log10(max(10, size_bytes)))
+        tokens.append(f"size_log:{bucket}")
+
+    if not tokens:
+        return {}
+
+    # Count frequencies
+    counts: dict[str, float] = {}
+    for t in tokens:
+        counts[t] = counts.get(t, 0.0) + 1.0
+
+    # L2 normalize
+    norm_sq = sum(v * v for v in counts.values())
+    norm = math.sqrt(norm_sq) if norm_sq > 0 else 1.0
+
+    return {k: v / norm for k, v in counts.items()}
+
+
+def cosine_similarity(v1: dict[str, float], v2: dict[str, float]) -> float:
+    """Computes cosine similarity between two unit-norm sparse vectors."""
+    if not v1 or not v2:
+        return 0.0
+
+    # Iterate over the smaller dict
+    if len(v1) > len(v2):
+        v1, v2 = v2, v1
+
+    dot = sum(val * v2.get(k, 0.0) for k, val in v1.items())
+    return max(0.0, min(1.0, dot))
+
+
+@dataclass
+class ProjectProfile:
+    """Statistical profile of a project with centroid and exemplar vectors."""
+
+    project_id: str
+    target_dir: str
+    centroid: dict[str, float] = field(default_factory=dict)
+    exemplars: list[dict[str, float]] = field(default_factory=list)
+    total_decisions: int = 0
+    successful_decisions: int = 0
+    history_window: list[bool] = field(default_factory=list)  # Last 20 decisions
+    is_demoted: bool = False  # Circuit breaker trigger
+
+    def update_centroid(self) -> None:
+        """Recomputes normalized centroid vector across all exemplars."""
+        if not self.exemplars:
+            self.centroid = {}
+            return
+
+        accum: dict[str, float] = {}
+        for ex in self.exemplars:
+            for k, v in ex.items():
+                accum[k] = accum.get(k, 0.0) + v
+
+        norm_sq = sum(v * v for v in accum.values())
+        norm = math.sqrt(norm_sq) if norm_sq > 0 else 1.0
+        self.centroid = {k: v / norm for k, v in accum.items()}
+
+    def record_outcome(self, accepted: bool) -> None:
+        """Records human feedback (accepted vs rejected/rolled back)."""
+        self.total_decisions += 1
+        if accepted:
+            self.successful_decisions += 1
+
+        self.history_window.append(accepted)
+        if len(self.history_window) > 20:
+            self.history_window.pop(0)
+
+        # Circuit breaker: Demote if >= 5% rejections over 20 decisions
+        if len(self.history_window) >= 20:
+            rejections = self.history_window.count(False)
+            rejection_rate = float(rejections) / 20.0
+            if rejection_rate >= 0.05:
+                self.is_demoted = True
+            else:
+                self.is_demoted = False
+
+
+@dataclass(slots=True)
+class L2Prediction:
+    """Result of L2 kNN classification."""
+
+    project_id: str | None
+    target_dir: str | None
+    similarity_score: float
+    wilson_confidence: float
+    can_automate: bool
+    is_demoted: bool
+    reason: str
+
+
+class L2KNNClassifier:
+    """Trainable Layer 2 classifier combining Centroid + top-3 kNN matching with Wilson guard."""
+
+    def __init__(self, alpha: float = 0.60, threshold: float = 0.50) -> None:
+        self.alpha = alpha  # Weight between centroid (alpha) and top exemplar (1 - alpha)
+        self.threshold = threshold  # Baseline similarity threshold
+        self.projects: dict[str, ProjectProfile] = {}
+
+    def register_project(self, project_id: str, target_dir: str) -> ProjectProfile:
+        """Registers a project profile."""
+        profile = ProjectProfile(project_id=project_id, target_dir=target_dir)
+        self.projects[project_id] = profile
+        return profile
+
+    def add_training_sample(
+        self,
+        project_id: str,
+        path: str,
+        content_sample: str = "",
+        size_bytes: int = 0,
+    ) -> None:
+        """Trains the project with an exemplar file."""
+        if project_id not in self.projects:
+            raise KeyError(f"Project '{project_id}' is not registered")
+
+        profile = self.projects[project_id]
+        features = extract_features(path, content_sample, size_bytes)
+        if features:
+            profile.exemplars.append(features)
+            profile.update_centroid()
+
+    def record_feedback(self, project_id: str, accepted: bool) -> None:
+        """Feeds back human decision outcome to update Wilson stats and circuit breaker."""
+        if project_id in self.projects:
+            self.projects[project_id].record_outcome(accepted)
+
+    def predict(
+        self,
+        path: str,
+        content_sample: str = "",
+        size_bytes: int = 0,
+    ) -> L2Prediction:
+        """Predicts best matching project for a file candidate."""
+        features = extract_features(path, content_sample, size_bytes)
+        if not features or not self.projects:
+            return L2Prediction(
+                project_id=None,
+                target_dir=None,
+                similarity_score=0.0,
+                wilson_confidence=0.0,
+                can_automate=False,
+                is_demoted=False,
+                reason="No features or registered projects",
+            )
+
+        best_project: ProjectProfile | None = None
+        best_score = 0.0
+
+        for profile in self.projects.values():
+            if not profile.exemplars:
+                continue
+
+            # Centroid similarity
+            sim_centroid = cosine_similarity(features, profile.centroid)
+
+            # Top-3 exemplars average similarity
+            ex_scores = [cosine_similarity(features, ex) for ex in profile.exemplars]
+            ex_scores.sort(reverse=True)
+            top_ex_score = sum(ex_scores[:3]) / min(3, len(ex_scores))
+
+            # Blended score
+            blended = (self.alpha * sim_centroid) + ((1.0 - self.alpha) * top_ex_score)
+            if blended > best_score:
+                best_score = blended
+                best_project = profile
+
+        if not best_project or best_score < self.threshold:
+            return L2Prediction(
+                project_id=None,
+                target_dir=None,
+                similarity_score=best_score,
+                wilson_confidence=0.0,
+                can_automate=False,
+                is_demoted=False,
+                reason=f"Similarity below baseline threshold {self.threshold:.2f}",
+            )
+
+        # Calculate Wilson confidence for the best matching project
+        # Prior default: if total < 5, consider confidence conservative (e.g. 0.85)
+        w_conf = wilson_lower_bound(
+            best_project.successful_decisions,
+            best_project.total_decisions,
+        )
+
+        # Automation requires:
+        # 1. Similarity score >= 0.75
+        # 2. Wilson lower bound >= 0.98 (or warm bootstrap with >= 20 decisions)
+        # 3. Project is not demoted by circuit breaker
+        can_automate = (
+            best_score >= 0.75
+            and w_conf >= 0.98
+            and not best_project.is_demoted
+        )
+
+        reason = (
+            f"Match score: {best_score:.2f}, Wilson: {w_conf:.3f}, Demoted: {best_project.is_demoted}"
+        )
+
+        return L2Prediction(
+            project_id=best_project.project_id,
+            target_dir=best_project.target_dir,
+            similarity_score=best_score,
+            wilson_confidence=w_conf,
+            can_automate=can_automate,
+            is_demoted=best_project.is_demoted,
+            reason=reason,
+        )

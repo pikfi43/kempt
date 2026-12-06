@@ -1,0 +1,91 @@
+"""CLI 'run' command executing automated or dry-run file organization."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import click
+
+from kempt.core.config.loader import (
+    get_default_config_dir,
+    get_default_data_dir,
+    load_configuration,
+)
+from kempt.core.models.config import KemptConfig
+from kempt.core.personal import CONFIG_FILE, PERSONAL_JOB, load_personal
+from kempt.core.runner import ExitCode, KemptRunner
+
+
+@click.command(name="run")
+@click.option(
+    "--job",
+    "-j",
+    "job_name",
+    default=None,
+    help="Job ID (defaults to personal-sort after setup).",
+)
+@click.option(
+    "--mode",
+    "-m",
+    type=click.Choice(["auto", "dry-run", "shadow"]),
+    default="auto",
+    help="Execution mode (default: auto).",
+)
+@click.option(
+    "--events",
+    type=click.Choice(["jsonl", "text"]),
+    default="text",
+    help="Output event stream format for IPC (default: text).",
+)
+@click.option(
+    "--config-dir",
+    type=click.Path(exists=True, file_okay=False, dir_okay=True, path_type=Path),
+    default=None,
+    help="Directory holding configuration TOML files.",
+)
+@click.option(
+    "--data-dir",
+    type=click.Path(file_okay=False, dir_okay=True, path_type=Path),
+    default=None,
+    help="Directory holding SQLite databases and state.",
+)
+@click.option("--scheduled", is_flag=True, help="Honor the enabled setting and mode for daily cleanup.")
+def run_cmd(
+    job_name: str | None,
+    mode: str,
+    events: str,
+    config_dir: Path | None,
+    data_dir: Path | None,
+    scheduled: bool,
+) -> None:
+    """Execute a file organization job according to active rules and settings."""
+    cfg_dir = config_dir or get_default_config_dir()
+    dt_dir = data_dir or get_default_data_dir()
+    job_name = job_name or (PERSONAL_JOB if (cfg_dir / CONFIG_FILE).exists() else "daily-sort")
+
+    try:
+        personal = load_personal(cfg_dir) if job_name == PERSONAL_JOB else None
+        config = KemptConfig() if personal else load_configuration(cfg_dir)
+    except Exception as e:
+        click.echo(f"Configuration error: {e}", err=True)
+        sys.exit(ExitCode.ERROR)
+
+    if scheduled:
+        if personal is None or not personal.enabled:
+            sys.exit(0)
+        mode = personal.mode
+
+    runner = KemptRunner(
+        config=config, data_dir=dt_dir,
+        event_callback=lambda event: click.echo(event.to_jsonl()),
+    )
+
+    exit_code = runner.execute_job(
+        job_name=job_name,
+        mode=mode,
+        stream_jsonl=(events == "jsonl"),
+        personal=personal,
+    )
+
+    sys.exit(0 if scheduled and exit_code in (ExitCode.WARNING_SKIP, ExitCode.REVIEW_PENDING) else exit_code)

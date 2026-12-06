@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>Kempt</title>
+  <link rel="stylesheet" href="static/css/styles.css">
+  <script defer src="static/js/qwebchannel.js"></script>
+  <script defer src="static/js/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-icon glyph" aria-hidden="true">&#xE8B7;</span><span>Kempt</span></div>
+    <nav aria-label="Разделы">
+      <button data-view="home" aria-current="page"><span class="glyph" aria-hidden="true">&#xE80F;</span>Главная</button>
+      <button data-view="sources"><span class="glyph" aria-hidden="true">&#xE8B7;</span>Папки и правила</button>
+      <button data-view="review"><span class="glyph" aria-hidden="true">&#xE7B8;</span>На проверку</button>
+      <button data-view="history"><span class="glyph" aria-hidden="true">&#xE81C;</span>История</button>
+    </nav>
+    <div class="sidebar-controls">
+      <button id="toggle-pause" disabled><span class="glyph" aria-hidden="true">&#xE71A;</span><span id="pause-label">Остановить Kempt</span></button>
+      <p class="small" id="pause-description">Ставит ручную и ежедневную уборку на паузу.</p>
+    </div>
+  </aside>
+  <main>
+    <div id="notice" role="status" hidden></div>
+    <section id="home">
+      <h1>Уборка файлов</h1>
+      <p class="subtitle">Разложите файлы с Рабочего стола и из Загрузок по своим папкам.</p>
+      <div class="dashboard">
+        <article class="card action-card">
+          <div class="card-icon glyph" aria-hidden="true">&#xE71C;</div>
+          <h2>Убрать сейчас</h2>
+          <p>Посмотрите, куда попадут файлы, или сразу запустите уборку по сохранённым правилам.</p>
+          <div class="actions">
+            <button class="primary" id="preview" disabled>Проверить файлы</button>
+            <button id="cleanup" disabled>Начать уборку</button>
+          </div>
+          <p class="small" id="active-sources"></p>
+          <p class="small" id="last-run"></p>
+          <label class="switch-row startup-row"><span>Открывать при входе в Windows</span>
+            <input type="checkbox" id="windows-startup" role="switch" disabled><span class="switch" aria-hidden="true"></span>
+          </label>
+        </article>
+        <article class="card">
+          <div class="card-top">
+            <div class="card-icon glyph" aria-hidden="true">&#xE823;</div>
+            <span class="pill" id="schedule-state">Загрузка</span>
+          </div>
+          <h2>Ежедневная уборка</h2>
+          <label class="switch-row"><span>Автозапуск</span>
+            <input type="checkbox" id="auto-enabled" role="switch" disabled><span class="switch" aria-hidden="true"></span>
+          </label>
+          <div class="schedule-fields">
+            <label>Время<input type="time" id="schedule-at" required></label>
+            <label>Действие<select id="schedule-mode"><option value="auto">Разложить файлы</option><option value="dry-run">Только проверить</option></select></label>
+          </div>
+          <label class="small check"><input type="checkbox" id="catch-up"> Запустить после пропуска</label>
+          <p class="small" id="next-run"></p>
+          <button id="save-schedule" disabled>Сохранить расписание</button>
+        </article>
+      </div>
+      <article class="card" id="run-panel" hidden>
+        <div class="card-top"><h2 id="run-title">Результат проверки</h2><span class="pill" id="run-state"></span></div>
+        <p id="run-summary"></p>
+        <div id="run-warnings"></div>
+        <div id="plan-container" class="table-scroll" hidden>
+          <table><thead><tr><th scope="col">Файл</th><th scope="col">Куда переместится</th><th scope="col">Почему</th></tr></thead><tbody id="plan"></tbody></table>
+        </div>
+      </article>
+      <article class="card current-card">
+        <div><h2>Куда попадут файлы</h2><p>Настройте подпапки отдельно для каждого места. Неопознанные файлы можно собрать в папке «На проверку».</p></div>
+        <button data-target="sources">Настроить папки <span aria-hidden="true">→</span></button>
+      </article>
+    </section>
+    <section id="sources" hidden>
+      <h1>Папки и правила</h1>
+      <p class="subtitle">Kempt проверяет файлы верхнего уровня и может разложить документы из Загрузок по темам.</p>
+      <div class="toolbar">
+        <button id="add-source" disabled>＋ Добавить папку</button>
+        <label class="age-field">Файлы старше <input type="number" id="min-age" min="0" max="1440" required> мин</label>
+        <button class="primary" id="save-folders" disabled>Сохранить правила</button>
+      </div>
+      <div id="inboxes"></div>
+    </section>
+    <section id="review" hidden>
+      <h1>На проверку</h1>
+      <p class="subtitle">Подтвердите текущее место файла, верните его назад или отправьте в Корзину Windows.</p>
+      <div id="review-folders"></div>
+    </section>
+    <section id="history" hidden>
+      <div class="heading-row"><h1>История</h1><button id="refresh-history">Обновить</button></div>
+      <p class="subtitle">Ручные и ежедневные запуски. Перемещённые файлы можно вернуть на прежнее место, если оно свободно.</p>
+      <div id="history-items"></div>
+    </section>
+  </main>
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-message"></p>
+      <div class="actions">
+        <button value="cancel" autofocus>Отмена</button>
+        <button value="yes" class="primary" id="confirm-action">Продолжить</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

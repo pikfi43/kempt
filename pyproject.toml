@@ -1,0 +1,252 @@
+[build-system]
+requires = ["setuptools>=68.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kempt"
+version = "0.1.0a0"
+description = "Autonomous, transactional, enterprise-grade personal file organization system for Windows 10/11 x64"
+readme = "README.md"
+requires-python = ">=3.11, <3.14"
+license = { text = "MIT" }
+authors = [
+    { name = "Kempt Contributors", email = "dev@kempt.local" }
+]
+keywords = [
+    "file-organizer",
+    "windows",
+    "transactional",
+    "sqlite-wal",
+    "pyside6",
+    "blake3",
+    "offline"
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Desktop Environment :: File Managers",
+    "Topic :: System :: Archiving",
+    "Topic :: Utilities"
+]
+
+dependencies = [
+    # Core TOML & validation
+    "pydantic>=2.6.0,<3.0.0",
+    "tomli-w>=1.0.0",
+    # Cryptographic hashing & rules
+    "blake3>=0.3.3",
+    "lark>=1.1.9",
+    # System & Win32 integrations
+    "psutil>=5.9.0",
+    "pywin32>=306; platform_system == 'Windows'",
+    "winotify>=0.1.2; platform_system == 'Windows'",
+    "Send2Trash>=1.8.3; platform_system == 'Windows'",
+    # S2 Specialized Extractors
+    "pefile>=2023.2.7",
+    "pypdf>=4.0.0",
+    "pillow>=10.0.0",
+    "charset-normalizer>=3.3.0",
+    "py7zr>=0.20.0",
+    "mutagen>=1.47.0",
+    # CLI formatting
+    "rich>=13.7.0",
+    "click>=8.1.0",
+]
+
+[project.optional-dependencies]
+gui = [
+    "PySide6>=6.6.0",
+]
+ml = [
+    "onnxruntime>=1.17.0",
+    "tokenizers>=0.15.0",
+    "numpy>=1.26.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "hypothesis>=6.98.0",
+    "ruff>=0.3.0",
+    "mypy>=1.8.0",
+    "bandit>=1.7.7",
+    "import-linter>=2.0",
+    "types-psutil",
+    "types-Pillow",
+    "types-pywin32",
+]
+all = [
+    "kempt[gui,ml,dev]",
+]
+
+[project.scripts]
+kempt = "kempt.cli.app:main"
+kempt-gui = "kempt.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["kempt*"]
+
+[tool.setuptools.package-data]
+kempt = [
+    "core/db/migrations/*.sql",
+    "core/rules/*.lark",
+    "gui/frontend/index.html",
+    "gui/frontend/static/css/*.css",
+    "gui/frontend/static/js/*.js",
+]
+
+# -----------------------------------------------------------------------------
+# Pytest Configuration
+# -----------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v --strict-markers -ra"
+markers = [
+    "unit: Layer 1 unit tests",
+    "property: Layer 2 Hypothesis property & fault injection tests",
+    "integration: Layer 3 CLI integration tests",
+    "vhdx: Layer 4 cross-volume & isolation tests",
+    "gui: Layer 5 PySide6 headless offscreen tests",
+    "bench: Layer 6 performance benchmarks",
+    "slow: Tests with execution time > 5s",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::UserWarning",
+]
+
+# -----------------------------------------------------------------------------
+# Ruff Configuration (Linter & Formatter)
+# -----------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+    "SIM", # flake8-simplify
+    "PTH", # flake8-use-pathlib
+    "RET", # flake8-return
+    "RUF", # ruff-specific rules
+]
+ignore = [
+    "E501", # Line length handled by formatter
+    "B008", # Do not perform function call in argument defaults
+    "RUF001", # Ambiguous characters in strings (Russian UI strings)
+    "RUF002", # Ambiguous characters in docstrings
+    "RUF003", # Ambiguous characters in comments
+    "RUF012", # Mutable class attributes in UI components
+    "SIM105", # Try-except-pass
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "PTH"]
+"src/kempt/platform/win32.py" = ["N802", "N803"] # Win32 API naming conventions
+
+# -----------------------------------------------------------------------------
+# Mypy Configuration (Strict on Core)
+# -----------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "kempt.core.*"
+disallow_untyped_defs = true
+disallow_any_generics = true
+strict = true
+
+[[tool.mypy.overrides]]
+module = [
+    "win32com.*",
+    "win32api",
+    "win32con",
+    "win32process",
+    "win32security",
+    "pywintypes",
+    "winotify",
+    "pefile",
+    "pypdf",
+    "py7zr",
+    "mutagen.*",
+    "lark.*",
+    "onnxruntime.*",
+]
+ignore_missing_imports = true
+
+# -----------------------------------------------------------------------------
+# Import-Linter Configuration (in pyproject.toml)
+# -----------------------------------------------------------------------------
+[tool.importlinter]
+root_package = "kempt"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Contract 1: GUI never imports Core TX (I1 / Architecture Boundary)"
+type = "forbidden"
+source_modules = ["kempt.gui"]
+forbidden_modules = ["kempt.core.tx"]
+
+[[tool.importlinter.contracts]]
+name = "Contract 2: Core has zero network libraries (I9 / Strict Offline Boundary)"
+type = "forbidden"
+source_modules = ["kempt.core"]
+forbidden_modules = [
+    "urllib",
+    "urllib3",
+    "requests",
+    "httpx",
+    "http",
+    "socket",
+    "socketserver",
+    "ftplib",
+    "smtplib",
+    "aiohttp",
+    "websockets",
+]
+
+[[tool.importlinter.contracts]]
+name = "Contract 3: Deletion only in kempt.core.tx.purge (I1 / Isolated Purge Gate)"
+type = "forbidden"
+source_modules = [
+    "kempt.cli",
+    "kempt.gui",
+    "kempt.core.scan",
+    "kempt.core.inspect",
+    "kempt.core.rules",
+    "kempt.core.planner",
+    "kempt.core.ml",
+    "kempt.core.config",
+    "kempt.core.db",
+    "kempt.core.utils",
+    "kempt.platform",
+]
+forbidden_modules = ["kempt.core.tx.purge"]
+
+[[tool.importlinter.contracts]]
+name = "Contract 4: Pure logic cannot import OS platform directly"
+type = "forbidden"
+source_modules = [
+    "kempt.core.rules",
+    "kempt.core.planner",
+]
+forbidden_modules = ["kempt.platform.win32"]
