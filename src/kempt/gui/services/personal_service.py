@@ -89,6 +89,11 @@ class PersonalService:
             "paused": (self.data_dir.parent / "PAUSE").exists(),
             "startup": startup_enabled(self.config_dir, self.data_dir),
             "last_run": next((item for item in history if item["job_name"] == "personal-sort"), None),
+            "last_auto_run": next(
+                (item for item in history if item["job_name"] == "personal-sort" and item["mode"] == "auto"),
+                None,
+            ),
+            "recovery_conflicts": len(self.conflicts()),
             "review_count": sum(group["count"] for group in review_groups),
             "document_topics": DOCUMENT_FOLDERS,
             "categories": [
@@ -229,3 +234,15 @@ class PersonalService:
                     item["stats"] = json.loads(raw) if raw else {}
                 result.append(item)
             return result
+
+    def conflicts(self) -> list[dict[str, str]]:
+        journal = self.data_dir / "journal.db"
+        if not journal.is_file():
+            return []
+        with closing(sqlite3.connect(f"{journal.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(row) for row in conn.execute(
+                """SELECT op_id, src_path, dst_path, staging_path, state, error_msg
+                   FROM operations WHERE state IN ('CONFLICT','DESYNC','CONFLICT_SRC_CHANGED')
+                   ORDER BY created_at DESC"""
+            )]

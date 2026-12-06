@@ -47,7 +47,7 @@ from kempt.core.personal_review import RETURNED
 from kempt.core.planner import EmergencyFuse, EmergencyFuseTripped, Planner, PolicyGuard
 from kempt.core.rules import RulesEngine
 from kempt.core.scan import FileScanner
-from kempt.core.tx import CrashRecoveryEngine, TransactionEngine
+from kempt.core.tx import CrashRecoveryEngine, JournalUpdateError, TransactionEngine
 from kempt.platform import get_platform
 from kempt.platform.base import Platform
 
@@ -214,11 +214,16 @@ class KemptRunner:
                 if report and report.recovered_count > 0:
                     self.emit_event("crash_recovery", count=report.recovered_count)
                 if report.conflicts or report.desyncs:
-                    self.emit_event(
-                        "error",
-                        message="Не удалось восстановить предыдущую операцию. Проверьте историю до следующей уборки.",
+                    raise RuntimeError(
+                        "Не удалось восстановить предыдущую операцию. Проверьте историю до следующей уборки."
                     )
-                    return ExitCode.ERROR
+                unresolved = self.journal_conn.fetchone(
+                    "SELECT COUNT(*) FROM operations WHERE state IN ('CONFLICT','DESYNC','CONFLICT_SRC_CHANGED')"
+                )
+                if unresolved and unresolved[0]:
+                    raise RuntimeError(
+                        f"Есть неразрешённые проблемы восстановления: {unresolved[0]}. Откройте историю."
+                    )
 
             # 3. Collect active rules
             all_rules: list[RuleConfig] = []
@@ -371,6 +376,8 @@ class KemptRunner:
                             except (OSError, sqlite3.Error) as exc:
                                 self.emit_event("warning", message=str(exc))
                         self.emit_event("tx_state", op_id=op.op_id, state="COMMITTED", src=str(move.src), dst=str(move.dst))
+                    except JournalUpdateError:
+                        raise
                     except Exception as exc:
                         errors += 1
                         self.emit_event("tx_state", op_id="error", state="FAILED", error=str(exc))
@@ -452,6 +459,11 @@ class KemptRunner:
                 self.tx_engine.abort_transaction(tx_id)
             if actual_run_id:
                 self.tx_engine.finish_run(actual_run_id, RunStatus.ABORTED, error_msg=str(e))
+            else:
+                self.repo.create_run(RunRecord(
+                    run_id=run_id, job_name=job_name, mode=mode,
+                    finished_at=utc_now_iso(), status=RunStatus.ABORTED.value, error_msg=str(e),
+                ))
             self.emit_event("error", message=f"Run failed: {e}")
             return ExitCode.ERROR
         finally:

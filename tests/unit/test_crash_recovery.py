@@ -141,6 +141,27 @@ def test_recovery_intra_volume_conflict(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_recovery_does_not_accept_replaced_destination(tmp_path: Path) -> None:
+    platform = FakePlatform()
+    replacement = platform.add_file("C:/dst/doc.txt", b"same size")
+    conn = open_journal(tmp_path / "journal.db")
+    try:
+        engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
+        _setup_run_and_tx(engine.repo)
+        engine.repo.create_operation(OperationRecord(
+            op_id="replacement", tx_id="tx_1", run_id="run_1",
+            src_path="C:/src/doc.txt", dst_path="C:/dst/doc.txt",
+            file_size=len(replacement.content), src_mtime=replacement.mtime_ns / 1e9,
+            src_file_id="different file ID", state=OpState.PREPARED.value,
+        ))
+        report = engine.recover()
+        assert report.conflicts == 1
+        assert engine.repo.get_operation("replacement").state == OpState.CONFLICT.value
+        assert platform.nodes["c:\\dst\\doc.txt"].content == b"same size"
+    finally:
+        conn.close()
+
+
 @pytest.mark.unit
 def test_recovery_cross_volume_copying_interrupted_cleans_staging(tmp_path: Path) -> None:
     """Row 5: COPYING cross-volume, partial staging exists -> clean staging & ABORTED."""

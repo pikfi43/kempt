@@ -11,8 +11,15 @@ from click.testing import CliRunner
 
 from kempt.cli.app import cli
 from kempt.core.db.connection import open_journal
+from kempt.core.db.repository import JournalRepository
 from kempt.core.document_sort import DOCUMENT_FOLDERS
 from kempt.core.models.config import KemptConfig
+from kempt.core.models.records import (
+    OperationRecord,
+    ReviewItemRecord,
+    RunRecord,
+    TransactionRecord,
+)
 from kempt.core.personal import (
     PERSONAL_JOB,
     Inbox,
@@ -321,3 +328,63 @@ def test_explicit_project_routes_and_ambiguous_names(tmp_path: Path) -> None:
     assert (inbox / "Documents" / "Проекты" / "ORION" / "ORION budget.txt").is_file()
     assert (inbox / "Documents" / "ORION-ASTRA plan.txt").is_file()
     assert (inbox / "Documents" / "neutral.txt").is_file()
+
+
+def test_recovery_conflict_blocks_every_run_until_acknowledged(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    candidate = inbox / "report.pdf"
+    candidate.write_bytes(b"document")
+    config, data = tmp_path / "config", tmp_path / "data"
+    data.mkdir()
+    save_personal(config, PersonalSettings(min_age_minutes=0, inboxes=[
+        Inbox(name="Inbox", path=str(inbox), routes={"documents": "Docs"}),
+    ]))
+    with open_journal(data / "journal.db") as conn:
+        repo = JournalRepository(conn)
+        repo.create_run(RunRecord(run_id="old", job_name="personal-sort"))
+        repo.create_transaction(TransactionRecord(tx_id="old-tx", run_id="old"))
+        repo.create_operation(OperationRecord(
+            op_id="old-conflict", tx_id="old-tx", run_id="old",
+            src_path=str(inbox / "missing-source"),
+            dst_path=str(inbox / "missing-target"), state="DESYNC",
+        ))
+    client = CliRunner()
+    args = ["run", "--job", PERSONAL_JOB, "--config-dir", str(config), "--data-dir", str(data)]
+    for _ in range(2):
+        blocked = client.invoke(cli, args)
+        assert blocked.exit_code == 30, blocked.output
+        assert candidate.exists()
+    resolved = client.invoke(cli, [
+        "review", "resolve-recovery", "old-conflict", "--data-dir", str(data),
+    ])
+    assert resolved.exit_code == 0, resolved.output
+    completed = client.invoke(cli, args)
+    assert completed.exit_code == 0, completed.output
+    assert (inbox / "Docs" / "report.pdf").read_bytes() == b"document"
+
+
+def test_legacy_review_cli_uses_real_journal(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    source = tmp_path / "source.txt"
+    target = tmp_path / "destination" / "source.txt"
+    source.write_text("review content", encoding="utf-8")
+    with open_journal(data / "journal.db") as conn:
+        repo = JournalRepository(conn)
+        repo.create_review_item(ReviewItemRecord(
+            item_id="legacy-approve", src_path=str(source), proposed_dst=str(target), reason="test",
+        ))
+        repo.create_review_item(ReviewItemRecord(
+            item_id="legacy-reject", src_path=str(tmp_path / "ignored.txt"), reason="test",
+        ))
+    client = CliRunner()
+    listing = client.invoke(cli, ["review", "list", "--data-dir", str(data)])
+    assert listing.exit_code == 0 and "legacy-a" in listing.output
+    approved = client.invoke(cli, ["review", "approve", "legacy-approve", "--data-dir", str(data)])
+    assert approved.exit_code == 0, approved.output
+    rejected = client.invoke(cli, ["review", "reject", "legacy-reject", "--data-dir", str(data)])
+    assert rejected.exit_code == 0, rejected.output
+    assert target.read_text(encoding="utf-8") == "review content"
+    with open_journal(data / "journal.db") as conn:
+        assert not JournalRepository(conn).list_pending_reviews()

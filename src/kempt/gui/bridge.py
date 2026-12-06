@@ -134,6 +134,14 @@ class KemptBridge(QObject):
     def personal_history(self) -> str:
         return self._personal_reply(self.personal_svc.history)
 
+    @Slot(result=str)
+    def personal_conflicts(self) -> str:
+        return self._personal_reply(self.personal_svc.conflicts)
+
+    @Slot(str, result=str)
+    def personal_resolve_conflict(self, op_id: str) -> str:
+        return self._personal_reply(self.runner_svc.start_conflict_resolution, op_id)
+
     @Slot(str, result=str)
     def personal_rollback(self, run_id: str) -> str:
         return self._personal_reply(self.runner_svc.start_rollback, run_id)

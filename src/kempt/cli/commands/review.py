@@ -24,6 +24,32 @@ def review_group() -> None:
     """Inspect and resolve files staged in the Review queue (Invariant I1)."""
 
 
+@review_group.command(name="resolve-recovery")
+@click.argument("op_id")
+@click.option("--data-dir", type=click.Path(path_type=Path))
+def resolve_recovery(op_id: str, data_dir: Path | None) -> None:
+    """Mark a manually inspected recovery conflict resolved without moving files."""
+    journal = (data_dir or get_default_data_dir()) / "journal.db"
+    if not journal.is_file():
+        raise click.ClickException("Журнал не найден.")
+    platform = get_platform()
+    mutex = platform.acquire_runner_mutex(timeout_ms=500)
+    try:
+        with open_journal(journal) as conn, conn.transaction():
+            result = conn.execute(
+                """UPDATE operations SET state = 'ABORTED', updated_at = ?,
+                       error_msg = COALESCE(error_msg, '') ||
+                           ' [Пользователь проверил конфликт, исходное состояние: ' || state || ']'
+                       WHERE op_id = ? AND state IN ('CONFLICT','DESYNC','CONFLICT_SRC_CHANGED')""",
+                (utc_now_iso(), op_id),
+            )
+            if result.rowcount != 1:
+                raise click.ClickException("Конфликт не найден или уже обработан.")
+    finally:
+        mutex.release()
+    click.echo(json.dumps({"type": "review_done", "message": "Отметка о проверке сохранена."}, ensure_ascii=False))
+
+
 @review_group.command(name="personal-action")
 @click.argument("action", type=click.Choice(["confirm", "return", "trash"]))
 @click.option("--source-root", type=click.Path(path_type=Path), required=True)
@@ -127,7 +153,7 @@ def list_review_cmd(data_dir: Path | None) -> None:
         sys.exit(0)
 
     conn = open_journal(journal_path)
-    items = conn.list_pending_review_items()
+    items = JournalRepository(conn).list_pending_reviews()
 
     if not items:
         click.echo("Review queue is clean! No items pending.")
@@ -158,7 +184,8 @@ def approve_review_cmd(item_id: str, data_dir: Path | None) -> None:
         sys.exit(1)
 
     conn = open_journal(journal_path)
-    items = conn.list_pending_review_items()
+    repo = JournalRepository(conn)
+    items = repo.list_pending_reviews()
     target_item = next((it for it in items if it.item_id.startswith(item_id)), None)
 
     if not target_item:
@@ -166,28 +193,32 @@ def approve_review_cmd(item_id: str, data_dir: Path | None) -> None:
         sys.exit(1)
 
     platform = get_platform()
-    tx_engine = TransactionEngine(repository=conn, platform_inst=platform)
+    tx_engine = TransactionEngine(repository=repo, platform_inst=platform)
 
     src = Path(target_item.src_path)
-    if target_item.proposed_dst:
-        dst = Path(target_item.proposed_dst)
-    else:
-        # Invariant I1: User files never deleted. Junk moves to _Kempt_Trash
-        dst = src.parent / "_Kempt_Trash" / src.name
-
-    op = tx_engine.plan_operation(
-        run_id="review_manual",
-        src=src,
-        proposed_dst=dst,
-        reason="User approved review item",
-    )
-    res = tx_engine.execute_move(op.op_id)
-    if res.success:
-        conn.resolve_review_item(target_item.item_id, ReviewStatus.APPROVED)
-        click.echo(f"Approved move: {src} -> {dst}")
-    else:
-        click.echo(f"Move failed: {res.error_msg}", err=True)
-        sys.exit(1)
+    if not target_item.proposed_dst:
+        raise click.ClickException("No destination is available for this item.")
+    dst = Path(target_item.proposed_dst)
+    allowed, reason = PolicyGuard(platform_inst=platform).check_operation(src, dst, "move")
+    if not allowed:
+        raise click.ClickException(reason or "Destination is not allowed.")
+    mutex = platform.acquire_runner_mutex(timeout_ms=500)
+    try:
+        run = tx_engine.begin_run(job_name="review-manual", acquire_mutex=False)
+        tx = tx_engine.begin_transaction(run.run_id)
+        try:
+            tx_engine.execute_move(src, dst, tx.tx_id, run.run_id)
+            tx_engine.commit_transaction(tx.tx_id)
+            repo.resolve_review_item(target_item.item_id, ReviewStatus.APPROVED)
+            tx_engine.finish_run(run.run_id, RunStatus.COMPLETED)
+        except Exception as exc:
+            tx_engine.abort_transaction(tx.tx_id)
+            tx_engine.finish_run(run.run_id, RunStatus.ABORTED, error_msg=str(exc))
+            raise click.ClickException(str(exc)) from exc
+    finally:
+        mutex.release()
+        conn.close()
+    click.echo(f"Approved move: {src} -> {dst}")
 
 
 @review_group.command(name="reject")
@@ -204,12 +235,14 @@ def reject_review_cmd(item_id: str, data_dir: Path | None) -> None:
     journal_path = dt_dir / "journal.db"
 
     conn = open_journal(journal_path)
-    items = conn.list_pending_review_items()
+    repo = JournalRepository(conn)
+    items = repo.list_pending_reviews()
     target_item = next((it for it in items if it.item_id.startswith(item_id)), None)
 
     if not target_item:
         click.echo(f"Review item '{item_id}' not found.", err=True)
         sys.exit(1)
 
-    conn.resolve_review_item(target_item.item_id, ReviewStatus.REJECTED)
+    repo.resolve_review_item(target_item.item_id, ReviewStatus.REJECTED)
+    conn.close()
     click.echo(f"Rejected review item: {target_item.src_path} (left in place)")

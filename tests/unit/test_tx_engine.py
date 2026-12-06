@@ -11,9 +11,11 @@ from kempt.core.models.records import RunMode
 from kempt.core.tx.engine import (
     DestinationExistsError,
     InsufficientSpaceError,
+    JournalUpdateError,
     TransactionEngine,
     VerificationError,
 )
+from kempt.core.tx.recovery import CrashRecoveryEngine
 from kempt.core.utils.hashing import hash_bytes_blake3
 from kempt.platform.base import (
     CloudPlaceholderError,
@@ -50,6 +52,34 @@ def test_intra_volume_atomic_move_success(tmp_path: Path) -> None:
         engine.finish_run(run.run_id)
     finally:
         conn.close()
+
+
+def test_journal_failure_after_move_remains_recoverable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with open_journal(tmp_path / "journal.db") as conn:
+        engine = TransactionEngine(repository=conn)
+        run = engine.begin_run(job_name="journal-failure")
+        tx = engine.begin_transaction(run.run_id)
+        src, dst = tmp_path / "source.txt", tmp_path / "target.txt"
+        src.write_text("recoverable", encoding="utf-8")
+        update = engine.repository.update_operation_state
+        failed = False
+
+        def fail_once(op_id: str, state: object, **kwargs: object) -> None:
+            nonlocal failed
+            if state == "COMMITTED" and not failed:
+                failed = True
+                raise OSError("journal temporarily unavailable")
+            update(op_id, state, **kwargs)
+
+        monkeypatch.setattr(engine.repository, "update_operation_state", fail_once)
+        with pytest.raises(JournalUpdateError):
+            engine.execute_move(src, dst, tx_id=tx.tx_id, run_id=run.run_id)
+        assert dst.read_text(encoding="utf-8") == "recoverable" and not src.exists()
+        assert conn.fetchone("SELECT state FROM operations WHERE tx_id = ?", (tx.tx_id,))[0] == "PREPARED"
+        recovery = CrashRecoveryEngine(repository=conn)
+        assert recovery.recover().rolled_forward == 1
+        assert conn.fetchone("SELECT state FROM operations WHERE tx_id = ?", (tx.tx_id,))[0] == "COMMITTED"
+        engine.finish_run(run.run_id, status="aborted")
 
 
 @pytest.mark.unit

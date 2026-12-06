@@ -156,12 +156,20 @@ class CrashRecoveryEngine:
                         op_id, tx_id, state, OpState.COMMITTED.value,
                         RecoveryDecision.ROLL_FORWARD, "Move verified via file_id; committed",
                     )
-                if self._verify_size_and_mtime(dst, op):
+                if not expected_file_id and self._verify_size_and_mtime(dst, op):
                     self.repo.update_operation_state(op_id, OpState.COMMITTED)
                     return RecoveryAction(
                         op_id, tx_id, state, OpState.COMMITTED.value,
                         RecoveryDecision.ROLL_FORWARD, "Move verified via metadata; committed",
                     )
+                self.repo.update_operation_state(
+                    op_id, OpState.CONFLICT,
+                    error_msg="Crash recovery: destination does not match the original file",
+                )
+                return RecoveryAction(
+                    op_id, tx_id, state, OpState.CONFLICT.value,
+                    RecoveryDecision.CONFLICT, "Destination identity does not match the recorded source",
+                )
 
             # Row 3: Destination occupied by foreign file
             if src_exists and dst_exists:

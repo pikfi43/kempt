@@ -50,6 +50,10 @@ class TransactionEngineError(TransactionError):
     """Base exception for transaction engine errors."""
 
 
+class JournalUpdateError(TransactionEngineError):
+    """A file moved but its committed state could not be written."""
+
+
 class VerificationError(TransactionEngineError):
     """Raised when checksum or size verification fails."""
 
@@ -336,16 +340,21 @@ class TransactionEngine:
 
         try:
             self.platform.move_file_atomic(src, dst)
-            op.state = OpState.COMMITTED.value
-            op.updated_at = utc_now_iso()
-            self.repository.update_operation_state(op.op_id, OpState.COMMITTED)
-            return op
         except Exception as e:
             op.state = OpState.ABORTED.value
             op.error_msg = str(e)
             op.updated_at = utc_now_iso()
             self.repository.update_operation_state(op.op_id, OpState.ABORTED, error_msg=str(e))
             raise
+        try:
+            self.repository.update_operation_state(op.op_id, OpState.COMMITTED)
+        except Exception as exc:
+            raise JournalUpdateError(
+                f"Файл перемещён, но журнал не обновлён. Нужно восстановление: {dst}"
+            ) from exc
+        op.state = OpState.COMMITTED.value
+        op.updated_at = utc_now_iso()
+        return op
 
     # --- Cross-Volume 6-State Protocol (Invariants I1, I2, I3, I4) ---
 

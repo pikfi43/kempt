@@ -77,7 +77,7 @@ function renderStatus() {
     : settings.enabled && !paused ? "Расписание в Windows отличается от настроек. Сохраните его заново." : "";
   $("active-sources").textContent = settings.inboxes.filter((item) => item.enabled)
     .map((item) => item.name).join(" · ") || "Выберите папки в разделе «Папки и правила».";
-  const last = state.data.last_run;
+  const last = state.data.last_auto_run || state.data.last_run;
   if (last) {
     const time = new Date(last.started_at);
     const label = last.mode === "auto" ? "Последняя уборка" : "Последняя проверка";
@@ -91,6 +91,9 @@ function renderStatus() {
   reviewTab.setAttribute("aria-label", "На проверку, файлов " + state.data.review_count);
   $("pause-label").textContent = paused ? "Возобновить Kempt" : "Остановить Kempt";
   $("pause-description").textContent = paused ? "Ручная и ежедневная уборка на паузе." : "Ставит ручную и ежедневную уборку на паузу.";
+  if (state.data.recovery_conflicts && !state.action) {
+    notify("Есть проблема восстановления. Откройте историю, чтобы проверить файлы.", true);
+  }
   $("windows-startup").checked = state.data.startup;
   updateControls();
 }
@@ -302,7 +305,7 @@ async function start(dryRun) {
 
 function onEvent(raw) {
   const event = JSON.parse(raw);
-  if (state.action === "review") {
+  if (state.action === "review" || state.action === "recovery") {
     if (event.message) state.reviewMessage = event.message;
     return;
   }
@@ -331,6 +334,12 @@ function onFinished(code) {
     call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
     return;
   }
+  if (action === "recovery") {
+    notify(state.reviewMessage || "Операция завершилась без ответа.", code !== 0);
+    refreshHistory().catch(showError);
+    call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
+    return;
+  }
   if (action === "rollback") {
     notify(code === 0 ? "Файлы из запуска возвращены." : "Откат выполнен частично. Изменённые или недоступные файлы оставлены на месте.", code !== 0);
     refreshHistory().catch(showError);
@@ -338,7 +347,7 @@ function onFinished(code) {
   }
   if (!action) return;
   const stats = state.summary;
-  $("run-state").textContent = stats?.paused ? "Остановлено" : code === 20 ? "Пропущено" : code === 0 || code === 10 ? "Готово" : "Есть ошибки";
+  $("run-state").textContent = stats?.paused ? "Остановлено" : code === 20 ? "Пропущено" : stats?.warnings ? "Есть предупреждения" : code === 0 || code === 10 ? "Готово" : "Есть ошибки";
   if (!stats) {
     $("run-summary").textContent = code === 20 ? "Проверьте паузу и другие запуски Kempt." : "Операция завершилась без отчёта.";
   } else {
@@ -350,6 +359,7 @@ function onFinished(code) {
     ];
     if (stats.deferred) counts.push("Отложено " + number.format(stats.deferred));
     if (stats.errors) counts.push("Ошибок " + number.format(stats.errors));
+    if (stats.warnings) counts.push("Предупреждений " + number.format(stats.warnings));
     $("run-summary").textContent = counts.join(" · ");
   }
   if (action === "cleanup") $("plan-container").hidden = true;
@@ -414,7 +424,29 @@ async function reviewAction(action, inbox, file) {
 }
 
 async function refreshHistory() {
-  const items = await call("personal_history");
+  const [items, conflicts] = await Promise.all([call("personal_history"), call("personal_conflicts")]);
+  const recovery = $("recovery-conflicts");
+  recovery.replaceChildren();
+  for (const conflict of conflicts) {
+    const card = node("article", undefined, "card recovery-card");
+    card.append(node("h2", "Требуется проверить файлы"));
+    card.append(node("p", "После прерванной операции Kempt не может определить состояние файлов. Уборка остановлена до твоей проверки.", "small"));
+    card.append(node("p", "Исходный путь: " + conflict.src_path, "small path"));
+    card.append(node("p", "Путь назначения: " + conflict.dst_path, "small path"));
+    if (conflict.staging_path) card.append(node("p", "Временный файл: " + conflict.staging_path, "small path"));
+    if (conflict.error_msg) card.append(node("p", "Ошибка: " + conflict.error_msg, "small path"));
+    card.append(node("p", "Состояние операции: " + conflict.state, "small"));
+    card.append(button("Я проверил файлы", async () => {
+      if (state.action) return;
+      if (!await confirmAction("Отметить проверенным?", "Проверь все указанные пути. Подтверждение закроет запись о проблеме, после этого автоматический откат этой операции будет недоступен. Файлы останутся на своих местах.", "Подтвердить")) return;
+      state.action = "recovery";
+      state.reviewMessage = "";
+      updateControls();
+      try { await call("personal_resolve_conflict", conflict.op_id); }
+      catch (error) { state.action = null; updateControls(); showError(error); }
+    }));
+    recovery.append(card);
+  }
   const root = $("history-items");
   root.replaceChildren();
   if (!items.length) root.append(node("p", "Запусков пока нет.", "empty"));

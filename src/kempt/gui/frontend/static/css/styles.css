@@ -117,6 +117,8 @@ summary { cursor: pointer; font-weight: 600; color: var(--accent); width: fit-co
 .folder-action { display: flex; gap: 10px; align-items: center; }
 .path { overflow-wrap: anywhere; }
 .review-card .card-top { gap: 16px; align-items: flex-start; }
+.recovery-card { margin-bottom: 14px; border-color: #a86656; }
+.recovery-card button { margin-top: 12px; }
 .review-card .card-top button { flex-shrink: 0; }
 .review-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 0; border-top: 1px solid var(--border); }
 .review-row:first-of-type { margin-top: 12px; }

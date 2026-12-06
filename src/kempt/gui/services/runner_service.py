@@ -72,6 +72,12 @@ class RunnerService(QObject):
         ])
         return {"ok": True}
 
+    def start_conflict_resolution(self, op_id: str) -> dict[str, Any]:
+        if self.is_running:
+            return {"ok": False, "message": "Уже идёт выполнение другого задания."}
+        self._start(["-m", "kempt", "review", "resolve-recovery", op_id, "--data-dir", str(self.data_dir)])
+        return {"ok": True}
+
     def _start(self, args: list[str]) -> None:
         self._stdout = b""
         self.is_running = True
