@@ -170,6 +170,7 @@ class KemptRunner:
         mode: str = "auto",
         stream_jsonl: bool = True,
         personal: PersonalSettings | None = None,
+        cancel_token: str | None = None,
     ) -> ExitCode:
         """Executes a full run for the specified job."""
         job = next((j for j in self.config.jobs_cfg.jobs if j.id == job_name), None)
@@ -197,12 +198,7 @@ class KemptRunner:
                 return ExitCode.ERROR
 
         pause_file = self.data_dir.parent / "PAUSE"
-        cancel_file = self.data_dir.parent / "CANCEL"
-        if cancel_file.exists():
-            try:
-                self.tx_engine.purge_manager.purge_file(cancel_file, confirmed=True)
-            except Exception:
-                pass
+        cancel_file = self.data_dir.parent / f"CANCEL-{cancel_token}" if cancel_token else None
         if not job.enabled or pause_file.exists():
             self.emit_event("run_skipped", reason="Уборка приостановлена или задание отключено.")
             return ExitCode.WARNING_SKIP
@@ -348,7 +344,7 @@ class KemptRunner:
                 )
             else:
                 plan = planner.build_plan(scanned_files, run_id=run_id)
-            if pause_file.exists() or cancel_file.exists():
+            if pause_file.exists() or (cancel_file and cancel_file.exists()):
                 self.emit_event("run_skipped", reason="Уборка остановлена до перемещения файлов.")
                 return ExitCode.WARNING_SKIP
             for reason in dict.fromkeys(plan.policy_blocks):
@@ -377,14 +373,16 @@ class KemptRunner:
             }
             if mode == "auto":
                 # Start transactional run in journal.db
-                run_rec = self.tx_engine.begin_run(job_name=job_name, mode=RunMode.AUTO, acquire_mutex=False)
+                run_rec = self.tx_engine.begin_run(
+                    job_name=job_name, mode=RunMode.AUTO, acquire_mutex=False, run_id=run_id,
+                )
                 actual_run_id = run_rec.run_id
                 if plan.planned_moves:
                     tx_id = self.tx_engine.begin_transaction(run_id=actual_run_id).tx_id
 
                 # Execute planned moves
                 for move in plan.planned_moves:
-                    if pause_file.exists() or cancel_file.exists():
+                    if pause_file.exists() or (cancel_file and cancel_file.exists()):
                         deferred += len(plan.planned_moves) - moves_executed - errors
                         break
                     try:
@@ -418,9 +416,6 @@ class KemptRunner:
                                         item_id=key, op_id=op.op_id, src_path=str(move.src),
                                         proposed_dst=str(move.dst), reason=move.review_reason,
                                     ))
-                                if l2 is not None and move.l2_profile_id:
-                                    l2.track_prediction(key, move.l2_profile_id)
-                                    l2_dirty = True
                             except (OSError, sqlite3.Error) as exc:
                                 self.emit_event("warning", message=str(exc))
                         self.emit_event("tx_state", op_id=op.op_id, state="COMMITTED", src=str(move.src), dst=str(move.dst))
@@ -496,7 +491,7 @@ class KemptRunner:
                 errors=errors,
                 deferred=deferred,
                 warnings=len(set(plan.policy_blocks)),
-                paused=pause_file.exists() or cancel_file.exists(),
+                paused=pause_file.exists() or bool(cancel_file and cancel_file.exists()),
             )
 
             if errors:
@@ -521,7 +516,7 @@ class KemptRunner:
             self.emit_event("error", message=f"Run failed: {e}")
             return ExitCode.ERROR
         finally:
-            if cancel_file.exists():
+            if cancel_file and cancel_file.exists():
                 try:
                     self.tx_engine.purge_manager.purge_file(cancel_file, confirmed=True)
                 except Exception:

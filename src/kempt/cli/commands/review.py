@@ -96,9 +96,7 @@ def personal_action(
                 if l2_path.is_file():
                     try:
                         l2 = L2KNNClassifier.load(l2_path)
-                        updated = l2.resolve_prediction_feedback(item.key, accepted=True)
-                        if item.op_id:
-                            updated = l2.resolve_prediction_feedback(item.op_id, accepted=True) or updated
+                        updated = l2.resolve_review_feedback(item.key, item.op_id, accepted=True)
                         if updated:
                             l2.save(l2_path)
                     except Exception as l2_exc:
@@ -134,9 +132,7 @@ def personal_action(
                 if l2_path.is_file():
                     try:
                         l2 = L2KNNClassifier.load(l2_path)
-                        updated = l2.resolve_prediction_feedback(item.key, accepted=False)
-                        if item.op_id:
-                            updated = l2.resolve_prediction_feedback(item.op_id, accepted=False) or updated
+                        updated = l2.resolve_review_feedback(item.key, item.op_id, accepted=False)
                         if updated:
                             l2.save(l2_path)
                     except Exception as l2_exc:
@@ -186,6 +182,13 @@ def personal_action(
                 try:
                     l2_path = data / "l2_profiles.json"
                     l2 = L2KNNClassifier.load(l2_path)
+                    prediction_id = l2.tracked_predictions.get(item.key) or (
+                        l2.tracked_predictions.get(item.op_id) if item.op_id else None
+                    )
+                    prediction = l2.projects.get(prediction_id) if prediction_id else None
+                    if prediction:
+                        accepted = Path(prediction.target_dir).resolve() == target_dir.resolve()
+                        l2.resolve_review_feedback(item.key, item.op_id, accepted=accepted)
                     if profile_id not in l2.projects:
                         l2.register_project(
                             profile_id,

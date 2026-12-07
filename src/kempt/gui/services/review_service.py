@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 from kempt.core.config.loader import load_configuration
+from kempt.platform.process import cli_command
 
 
 class ReviewService:
@@ -216,31 +216,31 @@ class ReviewService:
 
     def accept_items(self, item_ids: list[str]) -> dict[str, Any]:
         """Approves review items and executes moves via isolated CLI runner."""
-        for item_id in item_ids:
-            try:
-                subprocess.run(
-                    [sys.executable, "-m", "kempt", "review", "approve", str(item_id), "--data-dir", str(self.data_dir)],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-            except Exception:
-                pass
-        return {"ok": True, "count": len(item_ids)}
+        return self._resolve_items("approve", item_ids)
 
     def skip_items(self, item_ids: list[str]) -> dict[str, Any]:
         """Rejects review items and leaves files untouched."""
+        return self._resolve_items("reject", item_ids)
+
+    def _resolve_items(self, action: str, item_ids: list[str]) -> dict[str, Any]:
+        completed = 0
+        errors = []
         for item_id in item_ids:
             try:
-                subprocess.run(
-                    [sys.executable, "-m", "kempt", "review", "reject", str(item_id), "--data-dir", str(self.data_dir)],
+                executable, args = cli_command(["review", action, str(item_id), "--data-dir", str(self.data_dir)])
+                result = subprocess.run(
+                    [executable, *args],
                     capture_output=True,
                     text=True,
                     timeout=10,
                 )
-            except Exception:
-                pass
-        return {"ok": True, "count": len(item_ids)}
+                if result.returncode:
+                    errors.append(f"{item_id}: {result.stderr.strip() or result.stdout.strip()}")
+                else:
+                    completed += 1
+            except (OSError, subprocess.SubprocessError) as exc:
+                errors.append(f"{item_id}: {exc}")
+        return {"ok": not errors, "count": completed, "message": "\n".join(errors)}
 
     def choose_folder(self, item_id: str, chosen_path: str) -> dict[str, Any]:
         """Validates chosen path against destination allowlist and approves."""

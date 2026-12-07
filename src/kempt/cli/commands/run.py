@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import click
 
@@ -52,6 +53,7 @@ from kempt.platform.notifications import notify_run_completed
     help="Directory holding SQLite databases and state.",
 )
 @click.option("--scheduled", is_flag=True, help="Honor the enabled setting and mode for daily cleanup.")
+@click.option("--cancel-token", type=click.UUID, default=None, hidden=True)
 def run_cmd(
     job_name: str | None,
     mode: str,
@@ -59,6 +61,7 @@ def run_cmd(
     config_dir: Path | None,
     data_dir: Path | None,
     scheduled: bool,
+    cancel_token: UUID | None,
 ) -> None:
     """Execute a file organization job according to active rules and settings."""
     cfg_dir = config_dir or get_default_config_dir()
@@ -97,6 +100,7 @@ def run_cmd(
         mode=mode,
         stream_jsonl=(events == "jsonl"),
         personal=personal,
+        cancel_token=cancel_token.hex if cancel_token is not None else None,
     )
 
     if scheduled and finished_stats:

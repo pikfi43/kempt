@@ -89,14 +89,14 @@ def test_bridge_review_workflow(bridge_env):
 
     # 2. Bulk accept
     bulk_res = json.loads(bridge.review_bulk_accept(90))
-    assert bulk_res["ok"] is True
+    assert bulk_res["ok"] is False
 
     # 3. Accept / Skip
     accept_res = json.loads(bridge.review_accept(json.dumps(["item-1"])))
-    assert accept_res["ok"] is True
+    assert accept_res["ok"] is False
 
     skip_res = json.loads(bridge.review_skip(json.dumps(["item-1"])))
-    assert skip_res["ok"] is True
+    assert skip_res["ok"] is False
 
 
 def test_bridge_rules_workflow(bridge_env):

@@ -211,6 +211,7 @@ class TransactionEngine:
         job_name: str = "default",
         mode: str | RunMode = RunMode.MANUAL,
         acquire_mutex: bool = True,
+        run_id: str | None = None,
     ) -> RunRecord:
         """Initializes a new execution run under single-writer mutex protection (Invariant I10)."""
         if acquire_mutex and self._active_mutex is None:
@@ -222,6 +223,8 @@ class TransactionEngine:
             mode=mode_val,
             status=RunStatus.RUNNING.value,
         )
+        if run_id is not None:
+            run.run_id = run_id
         try:
             self.repository.create_run(run)
         except Exception:

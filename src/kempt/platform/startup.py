@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from kempt.core.personal import PERSONAL_JOB
-from kempt.platform.scheduler import personal_task_name, windowless_python
+from kempt.platform.process import gui_command
+from kempt.platform.scheduler import personal_task_name
 
 
 def _startup_entry(config_dir: Path, data_dir: Path) -> tuple[Any, Path, Path, str]:
@@ -18,19 +19,15 @@ def _startup_entry(config_dir: Path, data_dir: Path) -> tuple[Any, Path, Path, s
     name = personal_task_name(config_dir, data_dir)
     filename = "Kempt.lnk" if name == PERSONAL_JOB else f"Kempt-{name.rsplit('-', 1)[-1]}.lnk"
     shortcut = Path(shell.SpecialFolders("Startup")) / filename
-    executable = windowless_python()
-    arguments = subprocess.list2cmdline(
+    executable, arguments_list = gui_command(
         [
-            "-m",
-            "kempt",
-            "gui",
             "--config-dir",
             str(config_dir.resolve()),
             "--data-dir",
             str(data_dir.resolve()),
         ]
     )
-    return shell, shortcut, executable, arguments
+    return shell, shortcut, Path(executable), subprocess.list2cmdline(arguments_list)
 
 
 def startup_enabled(config_dir: Path, data_dir: Path) -> bool:

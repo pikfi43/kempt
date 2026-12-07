@@ -138,9 +138,10 @@ def test_runner_service_cancel_creates_cancel_marker(tmp_path: Path) -> None:
 
     # Simulate running -> touches CANCEL marker
     svc.is_running = True
+    svc._cancel_file = tmp_path / "CANCEL-test"
     res = svc.cancel_run()
     assert res["ok"] is True
-    assert (tmp_path / "CANCEL").exists()
+    assert (tmp_path / "CANCEL-test").exists()
 
 
 @pytest.mark.integration

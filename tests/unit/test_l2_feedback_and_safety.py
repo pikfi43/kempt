@@ -249,10 +249,11 @@ def test_cancel_run_is_cooperative_without_process_terminate(tmp_path: Path) -> 
     svc = RunnerService(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
     svc.is_running = True
     svc.process = MagicMock()
+    svc._cancel_file = tmp_path / "CANCEL-test"
 
     res = svc.cancel_run()
     assert res["ok"] is True
-    assert (tmp_path / "CANCEL").exists()
+    assert (tmp_path / "CANCEL-test").exists()
     svc.process.terminate.assert_not_called()
     svc.process.kill.assert_not_called()
 

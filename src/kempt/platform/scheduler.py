@@ -17,6 +17,7 @@ from typing import Any
 from kempt.core.config.loader import get_default_config_dir, get_default_data_dir
 from kempt.core.models.config import JobConfig
 from kempt.core.personal import PERSONAL_JOB, PersonalSettings
+from kempt.platform.process import cli_command
 
 
 def get_task_scheduler_service() -> Any:
@@ -46,11 +47,13 @@ def windowless_python() -> Path:
 
 
 def personal_task_action(config_dir: Path, data_dir: Path) -> tuple[str, str]:
-    arguments = subprocess.list2cmdline([
-        "-m", "kempt", "run", "--scheduled", "--job", PERSONAL_JOB,
+    executable, args = cli_command([
+        "run", "--scheduled", "--job", PERSONAL_JOB,
         "--config-dir", str(config_dir.resolve()), "--data-dir", str(data_dir.resolve()),
     ])
-    return str(windowless_python()), arguments
+    if not getattr(sys, "frozen", False):
+        executable = str(windowless_python())
+    return executable, subprocess.list2cmdline(args)
 
 
 def personal_task_name(config_dir: Path, data_dir: Path) -> str:

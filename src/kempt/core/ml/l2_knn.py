@@ -243,6 +243,17 @@ class L2KNNClassifier:
             return True
         return False
 
+    def resolve_review_feedback(
+        self, item_key: str, op_id: str | None, accepted: bool,
+    ) -> bool:
+        """Resolve one decision, including records created with two aliases."""
+        profile = self.tracked_predictions.get(item_key)
+        if self.resolve_prediction_feedback(item_key, accepted):
+            if op_id and self.tracked_predictions.get(op_id) == profile:
+                self.tracked_predictions.pop(op_id)
+            return True
+        return self.resolve_prediction_feedback(op_id, accepted)
+
     def add_training_sample(
         self,
         project_id: str,

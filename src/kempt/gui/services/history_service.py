@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
+
+from kempt.platform.process import cli_command
 
 
 class HistoryService:
@@ -143,8 +144,9 @@ class HistoryService:
     def rollback_run(self, run_id: str) -> dict[str, Any]:
         """Rolls back operations belonging to a run via isolated CLI."""
         try:
+            executable, args = cli_command(["rollback", "--run", str(run_id), "--data-dir", str(self.data_dir)])
             res = subprocess.run(
-                [sys.executable, "-m", "kempt", "rollback", "--run", str(run_id), "--data-dir", str(self.data_dir)],
+                [executable, *args],
                 capture_output=True,
                 text=True,
                 timeout=30,

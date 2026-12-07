@@ -30,3 +30,7 @@ python -m pytest
 ```
 
 Персональные настройки хранятся в `%APPDATA%\Kempt\config\personal.toml`, журнал — в `%APPDATA%\Kempt\data\journal.db`. Для отдельной установки можно передать `--config-dir` и `--data-dir` в команды `gui` и `run`. CLI прежних задач остаётся доступен через явный `--job`.
+
+## Сборка для Windows
+
+Установите зависимости `kempt[gui]` и PyInstaller, затем запустите `powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1`. Результат находится в `dist\Kempt`. Рядом с `Kempt.exe` должна оставаться папка `worker`: она содержит процесс, выполняющий уборку и возвращающий результаты в окно. При установленном Inno Setup скрипт также собирает установщик.

@@ -44,6 +44,11 @@ class SettingsService:
         """Checks if the emergency PAUSE file exists."""
         return self.pause_file.exists()
 
+    @staticmethod
+    def clear_cancel_marker(path: Path) -> None:
+        """Remove the marker created for a completed GUI-run subprocess."""
+        path.unlink(missing_ok=True)
+
     def set_pause(self, paused: bool) -> dict[str, Any]:
         """Creates or removes the PAUSE sentinel file."""
         try:

@@ -8,11 +8,13 @@ Invariants:
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
+
+from kempt.platform.process import cli_command
 
 
 class QuarantineService:
@@ -128,10 +130,12 @@ class QuarantineService:
     def restore_item(self, item_id: str) -> dict[str, Any]:
         """Restores a quarantined file via CLI runner."""
         try:
+            executable, args = cli_command(["quarantine", "restore", str(item_id), "--data-dir", str(self.data_dir)])
             res = subprocess.run(
-                [sys.executable, "-X", "utf8", "-m", "kempt", "quarantine", "restore", str(item_id), "--data-dir", str(self.data_dir)],
+                [executable, *args],
                 capture_output=True,
                 encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 timeout=15,
             )
             if res.returncode == 0:
@@ -143,10 +147,12 @@ class QuarantineService:
     def purge_expired(self) -> dict[str, Any]:
         """Purges expired quarantine items with destination BLAKE3 verification."""
         try:
+            executable, args = cli_command(["quarantine", "purge-expired", "--data-dir", str(self.data_dir)])
             res = subprocess.run(
-                [sys.executable, "-X", "utf8", "-m", "kempt", "quarantine", "purge-expired", "--data-dir", str(self.data_dir)],
+                [executable, *args],
                 capture_output=True,
                 encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 timeout=30,
             )
             out = res.stdout.strip() or "Очистка завершена"

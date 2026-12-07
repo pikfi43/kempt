@@ -104,7 +104,15 @@ def rollback_cmd(
                 updated = False
                 for result in summary.results:
                     if result.status == "ROLLED_BACK":
-                        updated = l2.resolve_prediction_feedback(result.op_id, accepted=False) or updated
+                        row = conn.fetchone(
+                            "SELECT item_id FROM review_queue WHERE op_id = ? ORDER BY created_at DESC LIMIT 1",
+                            (result.op_id,),
+                        )
+                        if row:
+                            resolved = l2.resolve_review_feedback(row["item_id"], result.op_id, accepted=False)
+                        else:
+                            resolved = l2.resolve_prediction_feedback(result.op_id, accepted=False)
+                        updated = resolved or updated
                 if updated:
                     l2.save(l2_path)
             except Exception:

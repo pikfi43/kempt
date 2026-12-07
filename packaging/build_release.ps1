@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
+New-Item -ItemType Directory -Force -Path (Join-Path $Root "build") | Out-Null
 
 Write-Host "[1/4] Checking PyInstaller..."
 python -m PyInstaller --version | Out-Null
@@ -14,13 +15,45 @@ python -m PyInstaller `
     --windowed `
     --onedir `
     --name Kempt `
-    --icon assets\icon.ico `
-    --add-data "src\kempt\gui\frontend;kempt\gui\frontend" `
-    --add-data "assets\icon.ico;assets" `
+    --specpath build `
+    --exclude-module PyQt6 `
+    --exclude-module PyQt5 `
+    --exclude-module IPython `
+    --exclude-module matplotlib `
+    --exclude-module pytest `
+    --icon (Join-Path $Root "assets\icon.ico") `
+    --add-data "$(Join-Path $Root 'src\kempt\gui\frontend');kempt\gui\frontend" `
+    --add-data "$(Join-Path $Root 'assets\icon.ico');assets" `
     --hidden-import win32com.client `
     --hidden-import winotify `
     --hidden-import send2trash.win.modern `
-    src\kempt\__main__.py
+    (Join-Path $Root "src\kempt\__main__.py")
+if ($LASTEXITCODE -ne 0) { throw "GUI build failed with exit code $LASTEXITCODE" }
+
+# The windowed GUI cannot reliably provide stdout for QProcess. Package a
+# console worker separately so progress and errors are delivered to the GUI.
+python -m PyInstaller `
+    --noconfirm `
+    --clean `
+    --console `
+    --onedir `
+    --name KemptCLI `
+    --specpath build `
+    --exclude-module PySide6 `
+    --exclude-module shiboken6 `
+    --exclude-module PyQt6 `
+    --exclude-module PyQt5 `
+    --exclude-module IPython `
+    --exclude-module matplotlib `
+    --exclude-module pytest `
+    --icon (Join-Path $Root "assets\icon.ico") `
+    --hidden-import win32com.client `
+    --hidden-import winotify `
+    --hidden-import send2trash.win.modern `
+    (Join-Path $Root "src\kempt\__main__.py")
+if ($LASTEXITCODE -ne 0) { throw "Worker build failed with exit code $LASTEXITCODE" }
+New-Item -ItemType Directory -Force -Path (Join-Path $Root "dist\Kempt\worker") | Out-Null
+Move-Item -LiteralPath (Join-Path $Root "dist\KemptCLI") -Destination (Join-Path $Root "dist\Kempt\worker\KemptCLI")
 
 Write-Host "[3/4] Generating SHA-256 manifest..."
 $ExePath = Join-Path $Root "dist\Kempt\Kempt.exe"
