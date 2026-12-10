@@ -53,6 +53,8 @@ p { line-height: 1.55; }
   background: linear-gradient(160deg, #292017, #1b1715 51%, #211a16); border-right: 1px solid #4d392b; padding: 27px 16px 20px;
 }
 .brand { display: flex; align-items: center; gap: 10px; margin: 0 8px 34px; font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
+.brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+.brand-tagline { font-size: 10.5px; font-weight: 500; letter-spacing: 0; color: var(--muted); }
 .brand-icon, .card-icon { color: var(--accent); display: grid; place-items: center; width: 43px; height: 43px; border-radius: 12px; background: linear-gradient(147deg, #654329, #3b2a20); border: 1px solid #735338; box-shadow: inset 0 1px rgba(255, 221, 176, .11), 0 5px 16px rgba(16, 10, 7, .23); }
 .brand-icon { background: linear-gradient(145deg, #ffd7a0, #cf7c3c); color: #3b2416; border-color: #e5a670; }
 nav { display: grid; gap: 5px; }

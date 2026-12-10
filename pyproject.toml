@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "kempt"
 version = "0.2.0"
-description = "Sorts files in chosen Windows folders on a schedule, with a journal, rollback and a review folder"
+description = "Kempt (Keep Everything Managed, Planned & Tidy): local-first file organizer for Windows with transactional rollback and topic classification"
 readme = "README.md"
 requires-python = ">=3.11, <3.14"
 license = { text = "MIT" }

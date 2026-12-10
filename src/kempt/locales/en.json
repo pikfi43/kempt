@@ -1,8 +1,9 @@
 {
+  "app.tagline": "Keep Everything Managed, Planned & Tidy",
   "app.title": "Kempt",
   "app.wait_close": "Wait for the operation to finish before closing the window.",
   "app.wait_exit": "Wait for the operation to finish before quitting.",
-  "app.window_title": "Kempt - file sorting",
+  "app.window_title": "Kempt - Keep Everything Managed, Planned & Tidy",
   "bridge.choose_folder": "Choose a folder",
   "bridge.explorer_failed": "Explorer could not open {path}",
   "bridge.no_source": "Enable at least one folder and specify where to put the files.",

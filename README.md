@@ -1,5 +1,7 @@
 # Kempt
 
+**Keep Everything Managed, Planned & Tidy**
+
 English | [Русский](docs/README.ru.md)
 
 Kempt sorts files from folders selected in Windows. Desktop and Downloads have separate routes. For example, a report from the Desktop goes to its `Documents` subfolder, and an archive from Downloads goes to `Downloads\Archives`.

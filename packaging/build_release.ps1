@@ -15,6 +15,7 @@ python -m PyInstaller `
     --windowed `
     --onedir `
     --name Kempt `
+    --version-file (Join-Path $PSScriptRoot "version_info_gui.txt") `
     --specpath build `
     --exclude-module PyQt6 `
     --exclude-module PyQt5 `
@@ -39,6 +40,7 @@ python -m PyInstaller `
     --console `
     --onedir `
     --name KemptCLI `
+    --version-file (Join-Path $PSScriptRoot "version_info_cli.txt") `
     --specpath build `
     --exclude-module PySide6 `
     --exclude-module shiboken6 `
