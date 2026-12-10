@@ -16,7 +16,8 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kempt.core.models.metadata import FileMetadata, InspectionStage
+from kempt.core.models.metadata import FileMetadata
+from kempt.core.planner.policy import system_path_violation
 from kempt.platform import get_platform
 
 if TYPE_CHECKING:
@@ -42,19 +43,6 @@ DEFAULT_SKIP_DIR_NAMES = {
     "system volume information",
 }
 
-# System directories that must never be scanned (Invariant I4)
-SYSTEM_PROTECTED_SUBSTRINGS = {
-    "\\windows\\",
-    "/windows/",
-    "\\program files\\",
-    "/program files/",
-    "\\program files (x86)\\",
-    "/program files (x86)/",
-    "\\appdata\\",
-    "/appdata/",
-}
-
-
 class FileScanner:
     """High-throughput recursive directory scanner implementing S0 inspection."""
 
@@ -79,11 +67,8 @@ class FileScanner:
         )
 
     def is_system_path(self, path: Path) -> bool:
-        """Checks if path is within a forbidden system directory."""
-        path_str = str(path).lower()
-        if "\\temp\\" in path_str or "/temp/" in path_str:
-            return False
-        return any(sub in path_str for sub in SYSTEM_PROTECTED_SUBSTRINGS)
+        """Checks if path is within a protected system location (Invariant I4)."""
+        return system_path_violation(path / "file", "Source") is not None
 
     def scan_path(self, root: Path | str, recursive: bool = True) -> Generator[FileMetadata, None, None]:
         """Scans root (recursively if recursive=True) and yields S0 FileMetadata objects."""
@@ -195,6 +180,4 @@ class FileScanner:
             is_reparse_point=is_reparse,
             is_hidden=is_hidden,
             is_readonly=not bool(st.st_mode & stat.S_IWRITE),
-            is_directory=False,
-            current_stage=InspectionStage.S0,
         )

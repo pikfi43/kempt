@@ -1,4 +1,4 @@
-"""S2 Specialized Extractor for Documents (PDF, Office docx/xlsx/pptx).
+"""Document metadata extractor (PDF, Office docx/xlsx/pptx).
 
 Reads metadata and bounded text previews from OpenXML zip structures and PDFs
 without external heavyweight dependencies.
@@ -6,9 +6,12 @@ without external heavyweight dependencies.
 
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
+
+from defusedxml import DefusedXmlException
+from defusedxml.ElementTree import fromstring as safe_fromstring
 
 from kempt.core.models.metadata import DocumentMetadata
 
@@ -33,8 +36,9 @@ def _read_bounded_zip_entry(zf: zipfile.ZipFile, name: str, max_bytes: int) -> b
 
 def _extract_xml_text(xml_bytes: bytes, max_chars: int = MAX_TEXT_PREVIEW_CHARS) -> str:
     try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError:
+        # Office files come from Downloads: refuse DTDs and entity expansion.
+        root = safe_fromstring(xml_bytes, forbid_dtd=True)
+    except (ParseError, DefusedXmlException):
         return ""
     chunks: list[str] = []
     total = 0
@@ -91,7 +95,7 @@ def extract_office_metadata(path: Path) -> DocumentMetadata | None:
             author: str | None = None
             core_xml_data = _read_bounded_zip_entry(zf, "docProps/core.xml", MAX_CORE_XML_BYTES)
             if core_xml_data:
-                root = ET.fromstring(core_xml_data)
+                root = safe_fromstring(core_xml_data, forbid_dtd=True)
                 ns = {
                     "cp": "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
                     "dc": "http://purl.org/dc/elements/1.1/",

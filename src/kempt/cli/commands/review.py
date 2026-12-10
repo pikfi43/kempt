@@ -1,4 +1,4 @@
-"""CLI 'review' command group for inspecting and resolving staged review items."""
+"""CLI 'review' command group used by the GUI for review-folder actions."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
 from kempt.core.document_sort import extract_document_text
 from kempt.core.ml.l2_knn import L2KNNClassifier, scoped_profile_id
-from kempt.core.models.records import OpState, ReviewStatus, RunStatus, utc_now_iso
+from kempt.core.models.records import OpState, RunStatus, utc_now_iso
 from kempt.core.personal import (
     check_inbox,
     extract_domain_from_url,
@@ -23,14 +23,14 @@ from kempt.core.personal import (
 )
 from kempt.core.personal_review import CONFIRMED, RECYCLED, RETURNED, pending_review
 from kempt.core.planner.policy import PolicyGuard
-from kempt.core.rules.templater import sanitize_filename_component
 from kempt.core.tx import TransactionEngine
+from kempt.core.utils.naming import sanitize_filename_component
 from kempt.platform import get_platform
 
 
 @click.group(name="review")
 def review_group() -> None:
-    """Inspect and resolve files staged in the Review queue (Invariant I1)."""
+    """Resolve files in the review folder and interrupted operations."""
 
 
 @review_group.command(name="resolve-recovery")
@@ -238,115 +238,3 @@ def personal_action(
             click.echo(json.dumps({"type": "review_done", "message": message}, ensure_ascii=False))
     finally:
         mutex.release()
-
-
-@review_group.command(name="list")
-@click.option(
-    "--data-dir",
-    type=click.Path(file_okay=False, dir_okay=True, path_type=Path),
-    default=None,
-    help="Directory holding SQLite databases.",
-)
-def list_review_cmd(data_dir: Path | None) -> None:
-    """List pending review items."""
-    dt_dir = data_dir or get_default_data_dir()
-    journal_path = dt_dir / "journal.db"
-
-    if not journal_path.exists():
-        click.echo("No journal database found. Review queue is empty.")
-        sys.exit(0)
-
-    conn = open_journal(journal_path)
-    items = JournalRepository(conn).list_pending_reviews()
-
-    if not items:
-        click.echo("Review queue is clean! No items pending.")
-        sys.exit(0)
-
-    click.echo(f"\n{'ID':<10} | {'Tier':<8} | {'Source File':<40} | {'Reason'}")
-    click.echo("-" * 80)
-    for it in items:
-        click.echo(f"{it.item_id[:8]:<10} | {it.tier:<8} | {it.src_path[-38:]:<40} | {it.reason}")
-    click.echo(f"\nTotal: {len(items)} pending item(s).\n")
-
-
-@review_group.command(name="approve")
-@click.argument("item_id")
-@click.option(
-    "--data-dir",
-    type=click.Path(file_okay=False, dir_okay=True, path_type=Path),
-    default=None,
-    help="Directory holding SQLite databases.",
-)
-def approve_review_cmd(item_id: str, data_dir: Path | None) -> None:
-    """Approve a review item and execute the approved move or purge."""
-    dt_dir = data_dir or get_default_data_dir()
-    journal_path = dt_dir / "journal.db"
-
-    if not journal_path.exists():
-        click.echo("Journal database not found.", err=True)
-        sys.exit(1)
-
-    conn = open_journal(journal_path)
-    repo = JournalRepository(conn)
-    items = repo.list_pending_reviews()
-    target_item = next((it for it in items if it.item_id.startswith(item_id)), None)
-
-    if not target_item:
-        click.echo(f"Review item '{item_id}' not found.", err=True)
-        sys.exit(1)
-
-    platform = get_platform()
-    tx_engine = TransactionEngine(repository=repo, platform_inst=platform)
-
-    src = Path(target_item.src_path)
-    if not target_item.proposed_dst:
-        raise click.ClickException("No destination is available for this item.")
-    dst = Path(target_item.proposed_dst)
-    allowed, reason = PolicyGuard(platform_inst=platform).check_operation(src, dst, "move")
-    if not allowed:
-        raise click.ClickException(reason or "Destination is not allowed.")
-    mutex = platform.acquire_runner_mutex(timeout_ms=500)
-    try:
-        run = tx_engine.begin_run(job_name="review-manual", acquire_mutex=False)
-        tx = tx_engine.begin_transaction(run.run_id)
-        try:
-            tx_engine.execute_move(src, dst, tx.tx_id, run.run_id)
-            tx_engine.commit_transaction(tx.tx_id)
-            repo.resolve_review_item(target_item.item_id, ReviewStatus.APPROVED)
-            tx_engine.finish_run(run.run_id, RunStatus.COMPLETED)
-        except Exception as exc:
-            tx_engine.abort_transaction(tx.tx_id)
-            tx_engine.finish_run(run.run_id, RunStatus.ABORTED, error_msg=str(exc))
-            raise click.ClickException(str(exc)) from exc
-    finally:
-        mutex.release()
-        conn.close()
-    click.echo(f"Approved move: {src} -> {dst}")
-
-
-@review_group.command(name="reject")
-@click.argument("item_id")
-@click.option(
-    "--data-dir",
-    type=click.Path(file_okay=False, dir_okay=True, path_type=Path),
-    default=None,
-    help="Directory holding SQLite databases.",
-)
-def reject_review_cmd(item_id: str, data_dir: Path | None) -> None:
-    """Reject a review item and leave the file untouched."""
-    dt_dir = data_dir or get_default_data_dir()
-    journal_path = dt_dir / "journal.db"
-
-    conn = open_journal(journal_path)
-    repo = JournalRepository(conn)
-    items = repo.list_pending_reviews()
-    target_item = next((it for it in items if it.item_id.startswith(item_id)), None)
-
-    if not target_item:
-        click.echo(f"Review item '{item_id}' not found.", err=True)
-        sys.exit(1)
-
-    repo.resolve_review_item(target_item.item_id, ReviewStatus.REJECTED)
-    conn.close()
-    click.echo(f"Rejected review item: {target_item.src_path} (left in place)")

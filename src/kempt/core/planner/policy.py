@@ -9,15 +9,14 @@ Invariants:
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from kempt.core.rules.templater import WIN32_RESERVED_NAMES
+from kempt.core.utils.naming import WIN32_RESERVED_NAMES
 
-if TYPE_CHECKING:
-    pass
-
-FORBIDDEN_ROOTS = {
+_STATIC_ROOTS = {
     "c:\\windows",
     "c:\\program files",
     "c:\\program files (x86)",
@@ -26,6 +25,23 @@ FORBIDDEN_ROOTS = {
     "c:\\system volume information",
     "c:\\$recycle.bin",
 }
+_ROOT_ENV_VARS = ("SYSTEMROOT", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA")
+
+
+def _system_roots() -> set[str]:
+    """System roots on the real system drive, not only on C:."""
+    roots = set(_STATIC_ROOTS)
+    for name in _ROOT_ENV_VARS:
+        value = os.environ.get(name)
+        if value:
+            roots.add(value.rstrip("\\/").lower())
+    drive = os.environ.get("SYSTEMDRIVE", "").lower()
+    if drive:
+        roots.update(f"{drive}\\{tail}" for tail in ("recovery", "system volume information", "$recycle.bin"))
+    return roots
+
+
+FORBIDDEN_ROOTS = _system_roots()
 
 FORBIDDEN_SUBSTRINGS = {
     "\\windows\\",
@@ -33,11 +49,32 @@ FORBIDDEN_SUBSTRINGS = {
     "\\syswow64\\",
     "\\program files\\",
     "\\program files (x86)\\",
-    "\\appdata\\",
     "\\.git\\",
     "\\node_modules\\",
     "\\venv\\",
 }
+
+# AppData holds application state and is off limits, except the user's own TEMP folder,
+# which only ever contains user-owned scratch files.
+APPDATA_COMPONENT = "\\appdata\\"
+
+
+def _user_temp_dir() -> str:
+    return str(Path(tempfile.gettempdir()).resolve()).lower().rstrip("\\") + "\\"
+
+
+def system_path_violation(path: Path, role: str) -> str | None:
+    """Returns a violation message if ``path`` lies inside a protected system location."""
+    text = str(path).lower().replace("/", "\\")
+    for forb in FORBIDDEN_ROOTS:
+        if text == forb or text.startswith(f"{forb}\\"):
+            return f"Invariant I4: {role} is inside forbidden system path: {forb}"
+    for sub in FORBIDDEN_SUBSTRINGS:
+        if sub in text:
+            return f"Invariant I4: {role} path contains forbidden system component: {sub}"
+    if APPDATA_COMPONENT in text and not text.startswith(_user_temp_dir()):
+        return f"Invariant I4: {role} path contains forbidden system component: {APPDATA_COMPONENT}"
+    return None
 
 
 class PolicyViolation(Exception):
@@ -62,32 +99,18 @@ class PolicyGuard:
         Returns:
             (is_allowed: bool, violation_reason: str | None)
         """
-        src_str = str(src).lower()
-
         # Invariant I1: Deletion is strictly forbidden outside Review queue
         if action in ("delete", "purge") and not is_review_approved:
             return False, "Invariant I1: Deletion cannot be executed without human approval in Review queue"
 
-        # Invariant I4: Check source is not in forbidden system path
-        if not ("\\temp\\" in src_str or "/temp/" in src_str):
-            for forb in FORBIDDEN_ROOTS:
-                if src_str == forb or src_str.startswith(f"{forb}\\"):
-                    return False, f"Invariant I4: Source is inside forbidden system path: {forb}"
-            for sub in FORBIDDEN_SUBSTRINGS:
-                if sub in src_str:
-                    return False, f"Invariant I4: Source path contains forbidden system component: {sub}"
+        # Invariant I4: system locations are always blocked, whatever folder names they contain
+        if violation := system_path_violation(src, "Source"):
+            return False, violation
 
         if dst is not None:
-            dst_str = str(dst).lower()
-
-            # Invariant I4: Check destination is not in forbidden system path
-            if not ("\\temp\\" in dst_str or "/temp/" in dst_str):
-                for forb in FORBIDDEN_ROOTS:
-                    if dst_str == forb or dst_str.startswith(f"{forb}\\"):
-                        return False, f"Invariant I4: Destination is inside forbidden system path: {forb}"
-                for sub in FORBIDDEN_SUBSTRINGS:
-                    if sub in dst_str:
-                        return False, f"Invariant I4: Destination path contains forbidden system component: {sub}"
+            # Invariant I4: system locations are always blocked
+            if violation := system_path_violation(dst, "Destination"):
+                return False, violation
 
             # Invariant I11: Destination must not be a reparse point or junction
             if self.platform is not None:

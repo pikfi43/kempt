@@ -11,7 +11,6 @@ from click.testing import CliRunner
 
 from kempt.cli.app import cli
 from kempt.core.ml.l2_knn import L2KNNClassifier, scoped_profile_id
-from kempt.core.models.config import KemptConfig
 from kempt.core.personal import (
     Inbox,
     PersonalSettings,
@@ -119,11 +118,10 @@ def test_l2_feedback_loop_confirm_return_and_rollback(tmp_path: Path) -> None:
     # 1. Run KemptRunner on an unknown .xyz file -> L2 auto-routes & tracks op_id
     auto_file = inbox_dir / "orion_spec_new.xyz"
     auto_file.write_bytes(b"orion spec")
-    runner_inst = KemptRunner(config=KemptConfig(), data_dir=data, event_callback=lambda _: None)
-    code = runner_inst.execute_job(
-        "personal-sort",
+    runner_inst = KemptRunner(data_dir=data, event_callback=lambda _: None)
+    code = runner_inst.execute(
         mode="auto",
-        personal=PersonalSettings(
+        settings=PersonalSettings(
             min_age_minutes=0,
             inboxes=[
                 Inbox(

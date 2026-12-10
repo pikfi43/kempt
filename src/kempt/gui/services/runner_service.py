@@ -15,7 +15,6 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
-from kempt.gui.services.settings_service import SettingsService
 from kempt.platform.process import cli_command
 
 
@@ -43,15 +42,14 @@ class RunnerService(QObject):
         self._stdout = b""
         self._cancel_file: Path | None = None
 
-    def start_run(self, job_id: str = "daily-evening", dry_run: bool = False, mode: str | None = None) -> dict[str, Any]:
-        """Launches the CLI runner subprocess."""
+    def start_run(self, dry_run: bool = False) -> dict[str, Any]:
+        """Launches the CLI runner subprocess for the personal sorting job."""
         if self.is_running:
             return {"ok": False, "message": "Уже идёт выполнение другого задания."}
 
-        run_mode = "dry-run" if dry_run else (mode or "shadow")
+        run_mode = "dry-run" if dry_run else "auto"
         args = [
             "run",
-            "--job", job_id,
             "--mode", run_mode,
             "--events", "jsonl",
             "--data-dir", str(self.data_dir),
@@ -62,7 +60,7 @@ class RunnerService(QObject):
         cancel_file = self.data_dir.parent / f"CANCEL-{token.hex}"
         args.extend(["--cancel-token", str(token)])
         self._start(args, cancel_file=cancel_file)
-        return {"ok": True, "mode": run_mode, "message": f"Запуск {job_id} в режиме {run_mode} начат."}
+        return {"ok": True, "mode": run_mode}
 
     def start_rollback(self, run_id: str) -> dict[str, Any]:
         if self.is_running:
@@ -154,7 +152,7 @@ class RunnerService(QObject):
         self.is_running = False
         if self._cancel_file:
             try:
-                SettingsService.clear_cancel_marker(self._cancel_file)
+                self._cancel_file.unlink(missing_ok=True)
             except OSError as exc:
                 self.eventReceived.emit({"type": "warning", "message": f"Не удалось убрать сигнал остановки: {exc}"})
             self._cancel_file = None

@@ -10,7 +10,6 @@ import pytest
 
 from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
-from kempt.core.models.config import KemptConfig, JobConfig, SystemConditionsConfig
 from kempt.core.models.records import (
     OperationRecord,
     OpState,
@@ -34,16 +33,11 @@ def test_runner_check_system_conditions_power_idle_fullscreen(tmp_path: Path) ->
     """Verify check_system_conditions invokes real Platform methods instead of silently failing."""
     platform = FakePlatform()
     runner = KemptRunner(
-        config=KemptConfig(),
         data_dir=tmp_path / "data",
         platform_inst=platform,
         event_callback=lambda _: None,
     )
-    job = JobConfig(
-        id="cond-job",
-        sources=["Downloads"],
-        conditions=SystemConditionsConfig(on_ac=True, idle_minutes=5, skip_fullscreen=True),
-    )
+    job = PersonalSettings(on_ac_only=True, idle_minutes=5, skip_fullscreen=True)
 
     # All clear
     assert runner.check_system_conditions(job) == (True, None)
@@ -63,14 +57,14 @@ def test_runner_check_system_conditions_power_idle_fullscreen(tmp_path: Path) ->
     platform.simulated_idle_seconds = 10.0
     ok, reason = runner.check_system_conditions(job)
     assert not ok
-    assert reason and "User active" in reason
+    assert reason and "Пользователь активен" in reason
     platform.simulated_idle_seconds = 600.0
 
     # Fullscreen blocks
     platform.simulated_fullscreen = True
     ok, reason = runner.check_system_conditions(job)
     assert not ok
-    assert reason and "Fullscreen" in reason
+    assert reason and "полноэкранное" in reason
 
 
 @pytest.mark.unit
@@ -255,10 +249,9 @@ def test_runner_sweeps_orphaned_staging_on_auto_run(tmp_path: Path) -> None:
         inboxes=[Inbox(name="Downloads", path=str(inbox_dir), routes={"documents": "Documents"})],
     )
     runner = KemptRunner(
-        config=KemptConfig(),
         data_dir=tmp_path / "data",
         event_callback=lambda _: None,
     )
-    code = runner.execute_job("personal-sort", mode="auto", personal=settings)
+    code = runner.execute(settings, mode="auto")
     assert code == ExitCode.SUCCESS
     assert not orphan.exists()

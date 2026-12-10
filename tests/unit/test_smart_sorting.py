@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from kempt.core.document_meta import extract_office_metadata
 from kempt.core.document_sort import decode_text_bytes, topic_from_document
-from kempt.core.inspect.s2.docs import extract_office_metadata
 from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.personal import Inbox, PersonalSettings, ProjectRoute, build_personal_plan
 from kempt.core.planner.policy import PolicyGuard
@@ -172,3 +172,21 @@ def test_l2_persistence_and_personal_plan_integration(tmp_path: Path) -> None:
     assert len(plan.planned_moves) == 1
     assert plan.planned_moves[0].dst.parent == target_dir
     assert "Обученный профиль" in plan.planned_moves[0].explanation
+
+
+def test_office_xml_with_entity_expansion_is_ignored(tmp_path: Path) -> None:
+    """A .docx from Downloads must not be able to expand entities while Kempt reads it."""
+    import zipfile
+
+    bomb = (
+        '<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaaaaaaaa">'
+        '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>&b;</w:t></w:r></w:p></w:body></w:document>"
+    )
+    path = tmp_path / "bomb.docx"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("word/document.xml", bomb)
+        zf.writestr("docProps/core.xml", bomb.replace("w:document", "cp:coreProperties"))
+    meta = extract_office_metadata(path)
+    assert meta is None or not meta.text_preview

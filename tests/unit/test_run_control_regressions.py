@@ -13,7 +13,6 @@ from kempt.cli.app import cli
 from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
 from kempt.core.ml.l2_knn import L2KNNClassifier
-from kempt.core.models.config import KemptConfig
 from kempt.core.models.records import (
     OperationRecord,
     ReviewItemRecord,
@@ -22,7 +21,6 @@ from kempt.core.models.records import (
 )
 from kempt.core.personal import Inbox, PersonalSettings, personal_file_key, save_personal
 from kempt.core.runner import ExitCode, KemptRunner
-from kempt.gui.services.review_service import ReviewService
 from kempt.gui.services.runner_service import RunnerService
 from kempt.platform.fake import FakePlatform
 from kempt.platform.process import cli_command, gui_command
@@ -37,7 +35,7 @@ def test_auto_run_events_use_journal_run_id(tmp_path: Path) -> None:
         Inbox(name="Inbox", path=str(inbox), routes={"documents": "Documents"}),
     ]))
     result = CliRunner().invoke(cli, [
-        "run", "--job", "personal-sort", "--mode", "auto",
+        "run", "--events", "jsonl", "--mode", "auto",
         "--config-dir", str(config), "--data-dir", str(data),
     ])
     assert result.exit_code == 0, result.output
@@ -174,9 +172,9 @@ def test_cancel_marker_isolated_from_competing_run(tmp_path: Path) -> None:
     data.mkdir()
     marker.touch()
     lock = platform.acquire_runner_mutex()
-    runner = KemptRunner(KemptConfig(), data, platform_inst=platform, event_callback=lambda _: None)
+    runner = KemptRunner(data, platform_inst=platform, event_callback=lambda _: None)
     try:
-        result = runner.execute_job("personal-sort", personal=PersonalSettings(), cancel_token=second_token)
+        result = runner.execute(PersonalSettings(), cancel_token=second_token)
         assert result == ExitCode.WARNING_SKIP
         assert marker.exists()
     finally:
@@ -197,7 +195,7 @@ def test_immediate_cancellation_is_not_lost(tmp_path: Path) -> None:
     marker = tmp_path / f"CANCEL-{token.hex}"
     marker.touch()
     result = CliRunner().invoke(cli, [
-        "run", "--job", "personal-sort", "--config-dir", str(config), "--data-dir", str(data),
+        "run", "--events", "jsonl", "--config-dir", str(config), "--data-dir", str(data),
         "--cancel-token", str(token),
     ])
     assert result.exit_code == ExitCode.WARNING_SKIP, result.output
@@ -223,20 +221,6 @@ def test_cancel_rejected_for_unsupported_action_and_marker_cleaned(tmp_path: Pat
     assert service._cancel_file is None
 
 
-def test_review_service_reports_worker_failure(tmp_path: Path, monkeypatch) -> None:
-    import subprocess
-
-    def missing_worker(*args, **kwargs):
-        raise FileNotFoundError("worker missing")
-
-    monkeypatch.setattr(subprocess, "run", missing_worker)
-    service = ReviewService(tmp_path / "data", tmp_path / "config")
-    for result in (service.accept_items(["item"]), service.skip_items(["item"])):
-        assert not result["ok"]
-        assert result["count"] == 0
-        assert "worker missing" in result["message"]
-
-
 def test_packaged_commands_use_worker_and_gui(monkeypatch, tmp_path: Path) -> None:
     import sys
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -247,3 +231,26 @@ def test_packaged_commands_use_worker_and_gui(monkeypatch, tmp_path: Path) -> No
     executable, args = gui_command(["--minimized"])
     assert Path(executable) == tmp_path / "Kempt.exe"
     assert args == ["gui", "--minimized"]
+
+
+def test_scheduled_task_runs_without_console_window(monkeypatch, tmp_path: Path) -> None:
+    import sys
+
+    from kempt.platform.scheduler import personal_task_action
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    for launched_from in (tmp_path / "Kempt.exe", tmp_path / "worker" / "KemptCLI" / "KemptCLI.exe"):
+        monkeypatch.setattr(sys, "executable", str(launched_from))
+        executable, args = personal_task_action(tmp_path / "config", tmp_path / "data")
+        assert Path(executable) == tmp_path / "Kempt.exe"
+        assert args.startswith("run --scheduled ")
+        assert "--job" not in args
+
+    monkeypatch.setattr(sys, "frozen", False)
+    pythonw = tmp_path / "py" / "pythonw.exe"
+    pythonw.parent.mkdir()
+    pythonw.touch()
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "py" / "python.exe"))
+    executable, args = personal_task_action(tmp_path / "config", tmp_path / "data")
+    assert Path(executable) == pythonw
+    assert args.startswith("-m kempt run --scheduled ")

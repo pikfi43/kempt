@@ -147,6 +147,16 @@ class PersonalService:
             ],
         }
 
+    def set_pause(self, paused: bool) -> dict[str, Any]:
+        """Creates or removes the PAUSE marker shared by manual and scheduled runs."""
+        pause_file = self.data_dir.parent / "PAUSE"
+        if paused:
+            pause_file.parent.mkdir(parents=True, exist_ok=True)
+            pause_file.write_text("PAUSED", encoding="utf-8")
+        else:
+            pause_file.unlink(missing_ok=True)
+        return {"ok": True, "paused": paused}
+
     def set_startup(self, enabled: bool) -> dict[str, Any]:
         return {"ok": True, "startup": set_startup_enabled(self.config_dir, self.data_dir, enabled)}
 

@@ -4,25 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kempt"
-version = "0.1.0a0"
-description = "Autonomous, transactional, enterprise-grade personal file organization system for Windows 10/11 x64"
+version = "0.2.0"
+description = "Sorts files in chosen Windows folders on a schedule, with a journal, rollback and a review folder"
 readme = "README.md"
 requires-python = ">=3.11, <3.14"
 license = { text = "MIT" }
 authors = [
-    { name = "Kempt Contributors", email = "dev@kempt.local" }
+    { name = "Vesper" }
 ]
 keywords = [
     "file-organizer",
     "windows",
     "transactional",
-    "sqlite-wal",
+    "sqlite",
     "pyside6",
-    "blake3",
     "offline"
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "License :: OSI Approved :: MIT License",
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: Microsoft :: Windows :: Windows 10",
@@ -30,43 +30,31 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Desktop Environment :: File Managers",
     "Topic :: System :: Archiving",
     "Topic :: Utilities"
 ]
 
 dependencies = [
-    # Core TOML & validation
     "pydantic>=2.6.0,<3.0.0",
     "tomli-w>=1.0.0",
-    # Cryptographic hashing & rules
     "blake3>=0.3.3",
-    "lark>=1.1.9",
-    # System & Win32 integrations
-    "psutil>=5.9.0",
+    "click>=8.1.0",
+    "rich>=13.7.0",
+    # Document title and text extraction for topic sorting
+    "pypdf>=6.0.0",
+    "charset-normalizer>=3.3.0",
+    "defusedxml>=0.7.1",
+    # Windows integration: Task Scheduler, startup shortcut, notifications, Recycle Bin
     "pywin32>=306; platform_system == 'Windows'",
     "winotify>=0.1.2; platform_system == 'Windows'",
     "Send2Trash>=1.8.3; platform_system == 'Windows'",
-    # S2 Specialized Extractors
-    "pefile>=2023.2.7",
-    "pypdf>=4.0.0",
-    "pillow>=10.0.0",
-    "charset-normalizer>=3.3.0",
-    "py7zr>=0.20.0",
-    "mutagen>=1.47.0",
-    # CLI formatting
-    "rich>=13.7.0",
-    "click>=8.1.0",
 ]
 
 [project.optional-dependencies]
 gui = [
     "PySide6>=6.6.0",
-]
-ml = [
-    "onnxruntime>=1.17.0",
-    "tokenizers>=0.15.0",
-    "numpy>=1.26.0",
 ]
 dev = [
     "pytest>=8.0.0",
@@ -76,12 +64,10 @@ dev = [
     "mypy>=1.8.0",
     "bandit>=1.7.7",
     "import-linter>=2.0",
-    "types-psutil",
-    "types-Pillow",
     "types-pywin32",
 ]
 all = [
-    "kempt[gui,ml,dev]",
+    "kempt[gui,dev]",
 ]
 
 [project.scripts]
@@ -95,7 +81,6 @@ include = ["kempt*"]
 [tool.setuptools.package-data]
 kempt = [
     "core/db/migrations/*.sql",
-    "core/rules/*.lark",
     "gui/frontend/index.html",
     "gui/frontend/static/css/*.css",
     "gui/frontend/static/js/*.js",
@@ -178,75 +163,10 @@ strict = true
 [[tool.mypy.overrides]]
 module = [
     "win32com.*",
-    "win32api",
-    "win32con",
-    "win32process",
-    "win32security",
     "pywintypes",
     "winotify",
-    "pefile",
     "pypdf",
-    "py7zr",
-    "mutagen.*",
-    "lark.*",
-    "onnxruntime.*",
+    "send2trash",
+    "defusedxml.*",
 ]
 ignore_missing_imports = true
-
-# -----------------------------------------------------------------------------
-# Import-Linter Configuration (in pyproject.toml)
-# -----------------------------------------------------------------------------
-[tool.importlinter]
-root_package = "kempt"
-include_external_packages = true
-
-[[tool.importlinter.contracts]]
-name = "Contract 1: GUI never imports Core TX (I1 / Architecture Boundary)"
-type = "forbidden"
-source_modules = ["kempt.gui"]
-forbidden_modules = ["kempt.core.tx"]
-
-[[tool.importlinter.contracts]]
-name = "Contract 2: Core has zero network libraries (I9 / Strict Offline Boundary)"
-type = "forbidden"
-source_modules = ["kempt.core"]
-forbidden_modules = [
-    "urllib",
-    "urllib3",
-    "requests",
-    "httpx",
-    "http",
-    "socket",
-    "socketserver",
-    "ftplib",
-    "smtplib",
-    "aiohttp",
-    "websockets",
-]
-
-[[tool.importlinter.contracts]]
-name = "Contract 3: Deletion only in kempt.core.tx.purge (I1 / Isolated Purge Gate)"
-type = "forbidden"
-source_modules = [
-    "kempt.cli",
-    "kempt.gui",
-    "kempt.core.scan",
-    "kempt.core.inspect",
-    "kempt.core.rules",
-    "kempt.core.planner",
-    "kempt.core.ml",
-    "kempt.core.config",
-    "kempt.core.db",
-    "kempt.core.utils",
-    "kempt.platform",
-]
-forbidden_modules = ["kempt.core.tx.purge"]
-
-[[tool.importlinter.contracts]]
-name = "Contract 4: Pure logic cannot import OS platform directly"
-type = "forbidden"
-source_modules = [
-    "kempt.core.rules",
-    "kempt.core.planner",
-]
-forbidden_modules = ["kempt.platform.win32"]

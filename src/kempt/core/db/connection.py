@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
-DEFAULT_SYNCHRONOUS = "NORMAL"
+# FULL: the journal row describing a move must survive a power cut that happens right after
+# MoveFileEx, otherwise the file would be moved with no record to roll back from.
+DEFAULT_SYNCHRONOUS = "FULL"
 
 
 class DatabaseError(Exception):
@@ -223,7 +225,7 @@ def open_journal(
     Args:
         db_path: Target database path. If None, uses default APPDATA location.
         read_only: If True, opens connection with URI ?mode=ro and PRAGMA query_only=ON.
-        synchronous: 'NORMAL' (default, crash-safe) or 'FULL' (power-loss safe).
+        synchronous: 'FULL' (default, power-loss safe) or 'NORMAL' (crash-safe only).
         busy_timeout_ms: Lock wait timeout in milliseconds (default 5000).
         auto_migrate: If True and not read_only, applies pending schema migrations.
     """

@@ -26,10 +26,10 @@ from kempt.core.document_sort import (
 )
 from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.planner.planner import ExecutionPlan, PlannedMove
-from kempt.core.planner.policy import PolicyGuard
-from kempt.core.rules.templater import sanitize_filename_component
+from kempt.core.planner.policy import APPDATA_COMPONENT, PolicyGuard
 from kempt.core.scan import FileScanner
 from kempt.core.utils.hashing import hash_file_blake3
+from kempt.core.utils.naming import sanitize_filename_component
 from kempt.platform.base import Platform
 
 PERSONAL_JOB = "personal-sort"
@@ -304,8 +304,14 @@ def is_link(path: Path) -> bool:
 def check_inbox(path: Path, guard: PolicyGuard) -> None:
     if not path.is_dir() or any(is_link(part) for part in (path, *path.parents)):
         raise ValueError(f"Папка недоступна или является ссылкой: {path}")
-    if not guard.check_operation(path / "file", None, "move")[0]:
-        raise ValueError(f"Системная папка защищена: {path}")
+    allowed, reason = guard.check_operation(path / "file", None, "move")
+    if not allowed:
+        if reason and APPDATA_COMPONENT in reason:
+            raise ValueError(
+                f"Папка пропущена: {path} находится внутри AppData, где программы хранят свои данные. "
+                "Kempt такие папки не разбирает."
+            )
+        raise ValueError(f"Папка пропущена: {path} находится в системном расположении Windows.")
 
 
 def personal_file_key(path: Path, info: stat_result) -> str:
@@ -343,7 +349,6 @@ def build_personal_plan(
         documents = root / inbox.routes["documents"] if inbox.routes.get("documents") else None
         nested = []
         if documents and any(inbox.document_folders.values()) and documents.exists():
-            l2_profile_id: str | None = None
             try:
                 check_inbox(documents, guard)
                 nested = sorted(
@@ -361,6 +366,7 @@ def build_personal_plan(
             scanned += 1
             name = meta.name.casefold()
             l2_profile_id: str | None = None
+            l2_routed = False
             try:
                 info = meta.path.lstat()
             except OSError:
@@ -401,7 +407,6 @@ def build_personal_plan(
             review_reason = "Тип файла не определён." if category == "review" else None
             explanation = "По расширению файла."
             source_domain = ""
-            l2_profile_id: str | None = None
             try:
                 zone = platform.read_zone_identifier(meta.path)
                 if zone:
@@ -409,7 +414,6 @@ def build_personal_plan(
             except Exception:
                 source_domain = ""
             doc_text = ""
-            l2_profile_id: str | None = None
             try:
                 if is_link(target) or (target.exists() and not target.is_dir()):
                     raise ValueError(f"Назначение недоступно или является ссылкой: {target}")
@@ -512,7 +516,7 @@ def build_personal_plan(
                             and (not candidate.exists() or candidate.is_dir())
                         ):
                             target = candidate
-                            category = "documents" if category == "documents" else category
+                            l2_routed = True
                             review_reason = None
                             l2_profile_id = pred.project_id
                             pct = round(pred.similarity_score * 100)
@@ -531,7 +535,7 @@ def build_personal_plan(
                     continue
                 dst = target / meta.name
                 if (
-                    category != "review"
+                    (category != "review" or l2_routed)
                     and dst.is_file()
                     and not is_link(dst)
                     and not platform.is_cloud_placeholder(dst)
@@ -539,6 +543,7 @@ def build_personal_plan(
                     and hash_file_blake3(dst) == hash_file_blake3(meta.path)
                 ):
                     category = "review"
+                    l2_routed = False
                     review_reason = "Найдена точная копия в папке назначения."
                     if not (review := inbox.routes.get("review")):
                         plan.skipped_count += 1
@@ -576,7 +581,7 @@ def build_personal_plan(
                     meta.size_bytes,
                     meta.mtime,
                     meta.file_id,
-                    category,
+                    "l2" if l2_routed and category == "review" else category,
                     review_reason=review_reason,
                     explanation=explanation,
                     l2_profile_id=l2_profile_id,

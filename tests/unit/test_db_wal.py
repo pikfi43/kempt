@@ -42,8 +42,8 @@ def test_wal_pragmas_and_schema_initialization(tmp_path: Path) -> None:
 
         # Check synchronous
         sync = conn.fetchone("PRAGMA synchronous;")[0]
-        # 1 corresponds to NORMAL in SQLite
-        assert sync in (1, "NORMAL", "normal")
+        # 2 corresponds to FULL in SQLite: journal rows survive power loss
+        assert sync in (2, "FULL", "full")
 
         # Check busy_timeout
         timeout = conn.fetchone("PRAGMA busy_timeout;")[0]

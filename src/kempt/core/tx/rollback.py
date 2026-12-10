@@ -121,12 +121,23 @@ class RollbackManager:
 
         # Process in strict LIFO order
         for op in ops:
-            res = self._rollback_single_op(
-                op,
-                relocate_modified=relocate_modified,
-                rb_tx_id=rb_tx_id,
-                rb_run_id=rb_run_id,
-            )
+            # One locked or vanished file must not stop the rest of the rollback.
+            try:
+                res = self._rollback_single_op(
+                    op,
+                    relocate_modified=relocate_modified,
+                    rb_tx_id=rb_tx_id,
+                    rb_run_id=rb_run_id,
+                )
+            except Exception as exc:
+                res = OperationRollbackResult(
+                    op_id=op.op_id,
+                    original_src=op.src,
+                    original_dst=op.dst,
+                    restored_to=op.dst,
+                    status="FAILED",
+                    warning=f"{type(exc).__name__}: {exc}",
+                )
             results.append(res)
             if res.status == "ROLLED_BACK":
                 reverted += 1

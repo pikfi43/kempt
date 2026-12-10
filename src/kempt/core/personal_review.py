@@ -62,7 +62,7 @@ def pending_review(
     operation = conn.execute(
         """SELECT o.op_id,o.src_path,r.job_name,o.file_size,o.src_mtime
            FROM operations o JOIN runs r USING (run_id)
-           WHERE o.dst_path = ? AND o.state = 'COMMITTED'
+           WHERE o.dst_path = ? AND o.state = 'COMMITTED' AND o.run_id NOT LIKE 'rb_run_%'
            ORDER BY o.created_at DESC LIMIT 1""",
         (str(path),),
     ).fetchone()
@@ -73,7 +73,7 @@ def pending_review(
         op_id = operation[0]
         if operation[2] == "restore-old-sorted":
             earlier = conn.execute(
-                "SELECT src_path FROM operations WHERE dst_path = ? AND state = 'COMMITTED' ORDER BY created_at DESC LIMIT 1",
+                "SELECT src_path FROM operations WHERE dst_path = ? AND state = 'COMMITTED' AND run_id NOT LIKE 'rb_run_%' ORDER BY created_at DESC LIMIT 1",
                 (str(original),),
             ).fetchone()
             if earlier:

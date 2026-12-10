@@ -162,13 +162,8 @@ class DoctorSuite:
                     )
                 )
 
-        # Optional ML & Windows packages
+        # Optional Windows packages
         optional_packages = [
-            (
-                "onnxruntime",
-                "L2 kNN feature embeddings",
-                "L2 classification will be disabled",
-            ),
             (
                 "win32com",
                 "COM Task Scheduler automation",

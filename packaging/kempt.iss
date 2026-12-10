@@ -3,7 +3,7 @@
 
 #define MyAppName "Kempt"
 #define MyAppVersion "0.2.0"
-#define MyAppPublisher "Kempt"
+#define MyAppPublisher "Vesper"
 #define MyAppExeName "Kempt.exe"
 
 [Setup]

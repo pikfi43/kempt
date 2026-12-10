@@ -29,8 +29,22 @@ python -m kempt gui
 python -m pytest
 ```
 
-Персональные настройки хранятся в `%APPDATA%\Kempt\config\personal.toml`, журнал — в `%APPDATA%\Kempt\data\journal.db`. Для отдельной установки можно передать `--config-dir` и `--data-dir` в команды `gui` и `run`. CLI прежних задач остаётся доступен через явный `--job`.
+Персональные настройки хранятся в `%APPDATA%\Kempt\config\personal.toml`, журнал — в `%APPDATA%\Kempt\data\journal.db`. Для отдельной установки можно передать `--config-dir` и `--data-dir` в команды `gui` и `run`.
+
+Из командной строки:
+
+```powershell
+python -m kempt run --mode dry-run
+python -m kempt rollback --run <id запуска>
+python -m kempt rollback --since 2026-12-10T18:00
+```
+
+`run --mode dry-run` только показывает план. `rollback --since` принимает местное время; если оно отстоит больше чем на сутки, нужен флаг `--force`. Устройство программы описано в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Сборка для Windows
 
 Установите зависимости `kempt[gui]` и PyInstaller, затем запустите `powershell -ExecutionPolicy Bypass -File packaging/build_release.ps1`. Результат находится в `dist\Kempt`. Рядом с `Kempt.exe` должна оставаться папка `worker`: она содержит процесс, выполняющий уборку и возвращающий результаты в окно. При установленном Inno Setup скрипт также собирает установщик.
+
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE).

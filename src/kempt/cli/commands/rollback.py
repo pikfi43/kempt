@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import click
@@ -17,11 +18,43 @@ from kempt.core.tx import RollbackManager
 from kempt.platform import get_platform
 
 
+def parse_since(raw: str, *, force: bool, now: datetime | None = None) -> str:
+    """Validates ``--since`` and returns it as a UTC ISO-8601 string comparable with the journal."""
+    try:
+        moment = datetime.fromisoformat(raw.strip())
+    except ValueError as exc:
+        raise click.BadParameter(
+            "укажите дату и время, например 2026-12-10T18:00", param_hint="--since"
+        ) from exc
+    if moment.tzinfo is None:
+        moment = moment.astimezone()  # the user types local Windows time
+    moment = moment.astimezone(UTC)
+    current = now or datetime.now(UTC)
+    if moment > current:
+        raise click.BadParameter("время в будущем", param_hint="--since")
+    if current - moment > timedelta(hours=24) and not force:
+        raise click.BadParameter(
+            "откат больше чем за 24 часа вернёт очень много файлов; добавьте --force, если это и нужно",
+            param_hint="--since",
+        )
+    return moment.isoformat()
+
+
 @click.command(name="rollback")
 @click.option("--tx", "tx_id", help="Rollback specific transaction ID.")
 @click.option("--run", "run_id", help="Rollback entire run ID.")
 @click.option("--file", "file_path", help="Rollback operations involving a specific file path.")
-@click.option("--since", "since_time", help="Rollback operations since an ISO-8601 timestamp.")
+@click.option(
+    "--since",
+    "since_time",
+    help="Rollback operations since a local date and time, e.g. 2026-12-10T18:00.",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="Required with --since when it reaches more than 24 hours back.",
+)
 @click.option(
     "--relocate-modified",
     is_flag=True,
@@ -40,6 +73,7 @@ def rollback_cmd(
     file_path: str | None,
     since_time: str | None,
     relocate_modified: bool,
+    force: bool,
     data_dir: Path | None,
 ) -> None:
     """Roll back previous file reorganization operations."""
@@ -65,7 +99,7 @@ def rollback_cmd(
         target_val = file_path
     elif since_time:
         scope = RollbackTarget.SINCE
-        target_val = since_time
+        target_val = parse_since(since_time, force=force)
     else:
         click.echo("Error: Please specify one of --tx, --run, --file, or --since.", err=True)
         sys.exit(1)

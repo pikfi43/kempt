@@ -1,4 +1,4 @@
-"""Kempt — Enterprise-grade transactional file organization system for Windows."""
+"""Kempt — sorts files in chosen Windows folders, with a journal and rollback."""
 
-__version__ = "0.1.0a0"
+__version__ = "0.2.0"
 __all__ = ["__version__"]

@@ -29,10 +29,11 @@ WHITELISTED_DELETION_FILES = {
     Path("src/kempt/platform/fake.py"),
     Path("src/kempt/core/config/loader.py"),
     Path("src/kempt/platform/doctor.py"),
-    Path("src/kempt/core/config/history.py"),
     Path("src/kempt/platform/scheduler.py"),
     Path("src/kempt/platform/startup.py"),  # Removes only its own verified Windows startup shortcut.
-    Path("src/kempt/gui/services/settings_service.py"),
+    # Remove only Kempt's own PAUSE and CANCEL marker files.
+    Path("src/kempt/gui/services/personal_service.py"),
+    Path("src/kempt/gui/services/runner_service.py"),
 }
 
 

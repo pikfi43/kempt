@@ -51,8 +51,6 @@ source_modules =
     kempt.cli
     kempt.gui
     kempt.core.scan
-    kempt.core.inspect
-    kempt.core.rules
     kempt.core.planner
     kempt.core.ml
     kempt.core.config
@@ -66,17 +64,15 @@ ignore_imports =
     kempt.core.tx.rollback -> kempt.core.tx.purge
     kempt.core.tx.recovery -> kempt.core.tx.purge
     kempt.core.tx -> kempt.core.tx.purge
-    kempt.cli.commands.quarantine -> kempt.core.tx.purge
 
 # -----------------------------------------------------------------------------
-# CONTRACT 4: RULES AND PLANNER ARE PURE LOGIC (NO WIN32 CTYPES COUPLING)
+# CONTRACT 4: PLANNER IS PURE LOGIC (NO WIN32 CTYPES COUPLING)
 # Ensures testability on any platform via FakePlatform.
 # -----------------------------------------------------------------------------
 [importlinter:contract:4]
-name = Contract 4: Rules and Planner pure logic isolation
+name = Contract 4: Planner pure logic isolation
 type = forbidden
 source_modules =
-    kempt.core.rules
     kempt.core.planner
 forbidden_modules =
     kempt.platform.win32

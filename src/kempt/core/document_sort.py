@@ -9,7 +9,7 @@ from typing import Literal, TypeAlias
 
 from charset_normalizer import from_bytes
 
-from kempt.core.inspect.s2.docs import extract_document_metadata
+from kempt.core.document_meta import extract_document_metadata
 
 DocumentTopic: TypeAlias = Literal["reports", "projects", "contracts", "finance", "study", "guides"]
 DOCUMENT_FOLDERS: dict[DocumentTopic, str] = {

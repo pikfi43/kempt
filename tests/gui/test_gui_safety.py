@@ -24,8 +24,8 @@ def test_gui_ast_no_direct_file_deletion() -> None:
                 and node.func.attr in ("unlink", "rmtree", "remove")
             ):
                 func = node.func
-                # Allowed only if specifically inside quarantine_service for expired quarantine files or settings_service for PAUSE sentinel
-                if py_file.name in ("quarantine_service.py", "settings_service.py") and func.attr == "unlink":
+                # Only Kempt's own PAUSE and CANCEL marker files may be removed by the GUI.
+                if py_file.name in ("personal_service.py", "runner_service.py") and func.attr == "unlink":
                     continue
                 violations.append((py_file.name, node.lineno, f"call to .{func.attr}()"))
 

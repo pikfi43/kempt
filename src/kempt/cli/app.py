@@ -7,15 +7,12 @@ import sys
 import click
 
 import kempt
-from kempt.cli.commands.config import config_group
 from kempt.cli.commands.doctor import doctor_cmd
 from kempt.cli.commands.gui import gui_cmd
 from kempt.cli.commands.harden import harden_cmd
-from kempt.cli.commands.quarantine import quarantine_group
 from kempt.cli.commands.review import review_group
 from kempt.cli.commands.rollback import rollback_cmd
 from kempt.cli.commands.run import run_cmd
-from kempt.cli.commands.schedule import schedule_group
 
 
 @click.group(
@@ -24,19 +21,16 @@ from kempt.cli.commands.schedule import schedule_group
 )
 @click.version_option(version=kempt.__version__, prog_name="kempt")
 def cli() -> None:
-    """Kempt — Autonomous, transactional file organization system for Windows 10/11 x64."""
+    """Kempt — sorts files in chosen Windows folders, with a journal and rollback."""
 
 
 # Register command groups and commands
-cli.add_command(config_group)
 cli.add_command(doctor_cmd)
 cli.add_command(gui_cmd)
 cli.add_command(harden_cmd)
-cli.add_command(quarantine_group)
 cli.add_command(run_cmd)
 cli.add_command(review_group)
 cli.add_command(rollback_cmd)
-cli.add_command(schedule_group)
 
 
 def main() -> int:

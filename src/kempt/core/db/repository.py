@@ -214,7 +214,7 @@ class JournalRepository:
         rows = self.conn.fetchall(
             """
             SELECT * FROM operations
-            WHERE tx_id = ? AND state = 'COMMITTED'
+            WHERE tx_id = ? AND state = 'COMMITTED' AND run_id NOT LIKE 'rb_run_%'
             ORDER BY created_at DESC, op_id DESC
             """,
             (tx_id,),
@@ -226,7 +226,7 @@ class JournalRepository:
         rows = self.conn.fetchall(
             """
             SELECT * FROM operations
-            WHERE run_id = ? AND state = 'COMMITTED'
+            WHERE run_id = ? AND state = 'COMMITTED' AND run_id NOT LIKE 'rb_run_%'
             ORDER BY created_at DESC, op_id DESC
             """,
             (run_id,),
@@ -245,7 +245,7 @@ class JournalRepository:
                 OR dst_path = ? COLLATE NOCASE
                 OR src_path = ? COLLATE NOCASE
                 OR src_path = ? COLLATE NOCASE
-            ) AND state = 'COMMITTED'
+            ) AND state = 'COMMITTED' AND run_id NOT LIKE 'rb_run_%'
             ORDER BY created_at DESC, op_id DESC
             """,
             (fwd, bwd, fwd, bwd),
