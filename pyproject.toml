@@ -80,6 +80,7 @@ include = ["kempt*"]
 
 [tool.setuptools.package-data]
 kempt = [
+    "locales/*.json",
     "core/db/migrations/*.sql",
     "gui/frontend/index.html",
     "gui/frontend/static/css/*.css",

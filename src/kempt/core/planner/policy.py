@@ -1,7 +1,7 @@
 """Policy Guard enforcing filesystem boundary and safety invariants (I1, I4, I11, I13).
 
 Invariants:
-    I1: Deletions strictly forbidden outside human-confirmed Review queue.
+    I1: Deletions forbidden outside human-confirmed Review queue.
     I4: Allowlist bounding and system path blocking.
     I11: Reparse points / junctions forbidden as destinations.
     I13: Win32 reserved name sanitization.
@@ -99,7 +99,7 @@ class PolicyGuard:
         Returns:
             (is_allowed: bool, violation_reason: str | None)
         """
-        # Invariant I1: Deletion is strictly forbidden outside Review queue
+        # Invariant I1: Deletion is forbidden outside Review queue
         if action in ("delete", "purge") and not is_review_approved:
             return False, "Invariant I1: Deletion cannot be executed without human approval in Review queue"
 

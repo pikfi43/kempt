@@ -41,7 +41,7 @@ def test_personal_service_lifecycle_get_save_review_history(tmp_path: Path) -> N
     svc = PersonalService(cfg, data)
     suggested = suggested_inbox(inbox_dir, "Загрузки", organize_documents=True)
     assert suggested.routes["documents"] == "Documents"
-    assert suggested.document_folders["contracts"] == "Договоры"
+    assert suggested.document_folders["contracts"] == "Contracts"
 
     settings = PersonalSettings(
         enabled=False,

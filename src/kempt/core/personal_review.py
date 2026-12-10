@@ -7,6 +7,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from kempt.core.i18n import t
 from kempt.core.personal import Inbox, check_inbox, is_link, personal_file_key
 from kempt.core.planner.policy import PolicyGuard
 
@@ -29,11 +30,11 @@ def checked_review_folder(inbox: Inbox) -> Path:
     root = Path(inbox.path)
     folder = inbox.routes.get("review")
     if not folder:
-        raise ValueError("Для этого источника не задана папка на проверку.")
+        raise ValueError(t("review.no_folder"))
     check_inbox(root, PolicyGuard())
     path = root / folder
     if is_link(path) or (path.exists() and not path.is_dir()):
-        raise ValueError(f"Папка на проверку недоступна: {path}")
+        raise ValueError(t("review.folder_unavailable", path=path))
     return path
 
 
@@ -51,14 +52,14 @@ def pending_review(
     key = personal_file_key(path, info)
     if conn is None:
         return PersonalReviewItem(
-            key, path, None, None, "Файл находится в папке на проверку.", info.st_size
+            key, path, None, None, t("review.in_folder"), info.st_size
         )
     row = conn.execute(
         "SELECT status,reason FROM review_queue WHERE item_id = ?", (key,)
     ).fetchone()
     if row and row[0] != "pending":
         return None
-    reason = row[1] if row else "Файл находится в папке на проверку."
+    reason = row[1] if row else t("review.in_folder")
     operation = conn.execute(
         """SELECT o.op_id,o.src_path,r.job_name,o.file_size,o.src_mtime
            FROM operations o JOIN runs r USING (run_id)

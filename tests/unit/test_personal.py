@@ -12,7 +12,7 @@ from click.testing import CliRunner
 from kempt.cli.app import cli
 from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
-from kempt.core.document_sort import DOCUMENT_FOLDERS
+from kempt.core.document_sort import default_document_folders
 from kempt.core.models.records import (
     OperationRecord,
     RunRecord,
@@ -123,7 +123,7 @@ def test_personal_preview_cleanup_and_rollback(tmp_path: Path) -> None:
         cli, ["rollback", "--run", summary["run_id"], "--data-dir", str(data_dir)]
     )
     assert rolled_back.exit_code == 0, rolled_back.output
-    assert "Operations Reverted: 4" in rolled_back.output
+    assert "Returned: 4" in rolled_back.output
     assert all(path.read_bytes() == content for path, content in samples.items())
     again = client.invoke(cli, [*command, "--mode", "dry-run"])
     assert again.exit_code == 0, again.output
@@ -226,7 +226,7 @@ def test_download_document_topics_and_review_actions(tmp_path: Path) -> None:
     inbox = Inbox(
         name="Downloads",
         path=str(downloads),
-        document_folders=DOCUMENT_FOLDERS,
+        document_folders=default_document_folders(),
         routes={"documents": "Documents", "review": "Review"},
     )
     save_personal(
@@ -248,10 +248,10 @@ def test_download_document_topics_and_review_actions(tmp_path: Path) -> None:
     moved = client.invoke(cli, command)
     # Two unknown files went to the review folder.
     assert moved.exit_code == ExitCode.REVIEW_PENDING, moved.output
-    reports = downloads / "Documents" / DOCUMENT_FOLDERS["reports"]
+    reports = downloads / "Documents" / default_document_folders()["reports"]
     assert (reports / "report-2026.txt").read_text() == "old report"
     assert (reports / "report-current.txt").read_text() == "new report"
-    assert (downloads / "Documents" / DOCUMENT_FOLDERS["projects"] / "scan.docx").is_file()
+    assert (downloads / "Documents" / default_document_folders()["projects"] / "scan.docx").is_file()
     assert (downloads / "Documents" / "neutral.txt").is_file()
     assert (downloads / "Documents" / "report-contract.txt").is_file()
     assert (downloads / "Documents" / "Existing" / "report.txt").is_file()
@@ -300,7 +300,7 @@ def test_explicit_project_routes_and_ambiguous_names(tmp_path: Path) -> None:
                     name="Inbox",
                     path=str(inbox),
                     routes={"documents": "Documents"},
-                    document_folders=DOCUMENT_FOLDERS,
+                    document_folders=default_document_folders(),
                     projects=[
                         ProjectRoute(name="ORION", keywords=["orion"]),
                         ProjectRoute(name="ASTRA", keywords=["astra"]),
@@ -323,7 +323,7 @@ def test_explicit_project_routes_and_ambiguous_names(tmp_path: Path) -> None:
         ],
     )
     assert result.exit_code == 0, result.output
-    assert (inbox / "Documents" / "Проекты" / "ORION" / "ORION budget.txt").is_file()
+    assert (inbox / "Documents" / default_document_folders()["projects"] / "ORION" / "ORION budget.txt").is_file()
     assert (inbox / "Documents" / "ORION-ASTRA plan.txt").is_file()
     assert (inbox / "Documents" / "neutral.txt").is_file()
 

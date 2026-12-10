@@ -55,7 +55,6 @@ def hash_bytes_blake3(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-# Aliases for convenience
 compute_blake3_file = hash_file_blake3
 compute_blake3_bytes = hash_bytes_blake3
 

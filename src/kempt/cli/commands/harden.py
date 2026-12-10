@@ -53,6 +53,5 @@ def harden_cmd(check: bool, apply: bool) -> None:
             click.echo(f"Error configuring firewall: {e}", err=True)
         return
 
-    # Default help
     click.echo("Kempt Hardening Tool (Invariant I9 Offline Core)")
     click.echo("Use --check to inspect firewall status, or --apply to enforce outbound isolation.")

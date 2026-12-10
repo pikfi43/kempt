@@ -16,7 +16,7 @@ forbidden_modules =
 
 # -----------------------------------------------------------------------------
 # CONTRACT 2: CORE HAS ZERO NETWORK LIBRARIES
-# Invariant I9: Core is 100% offline; network calls strictly forbidden.
+# Invariant I9: Core is offline; network calls are forbidden.
 # -----------------------------------------------------------------------------
 [importlinter:contract:2]
 name = Contract 2: Core has zero network libraries

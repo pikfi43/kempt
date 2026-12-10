@@ -12,6 +12,7 @@ from kempt.core.config.loader import get_default_config_dir, get_default_data_di
 from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
 from kempt.core.document_sort import extract_document_text
+from kempt.core.i18n import t
 from kempt.core.ml.l2_knn import L2KNNClassifier, scoped_profile_id
 from kempt.core.models.records import OpState, RunStatus, utc_now_iso
 from kempt.core.personal import (
@@ -40,7 +41,7 @@ def resolve_recovery(op_id: str, data_dir: Path | None) -> None:
     """Mark a manually inspected recovery conflict resolved without moving files."""
     journal = (data_dir or get_default_data_dir()) / "journal.db"
     if not journal.is_file():
-        raise click.ClickException("Журнал не найден.")
+        raise click.ClickException(t("review.journal_missing"))
     platform = get_platform()
     mutex = platform.acquire_runner_mutex(timeout_ms=500)
     try:
@@ -48,15 +49,15 @@ def resolve_recovery(op_id: str, data_dir: Path | None) -> None:
             result = conn.execute(
                 """UPDATE operations SET state = 'ABORTED', updated_at = ?,
                        error_msg = COALESCE(error_msg, '') ||
-                           ' [Пользователь проверил конфликт, исходное состояние: ' || state || ']'
+                           ? || state || ']'
                        WHERE op_id = ? AND state IN ('CONFLICT','DESYNC','CONFLICT_SRC_CHANGED')""",
-                (utc_now_iso(), op_id),
+                (utc_now_iso(), t("review.conflict_note"), op_id),
             )
             if result.rowcount != 1:
-                raise click.ClickException("Конфликт не найден или уже обработан.")
+                raise click.ClickException(t("review.conflict_missing"))
     finally:
         mutex.release()
-    click.echo(json.dumps({"type": "review_done", "message": "Отметка о проверке сохранена."}, ensure_ascii=False))
+    click.echo(json.dumps({"type": "review_done", "message": t("review.conflict_done")}, ensure_ascii=False))
 
 
 @review_group.command(name="personal-action")
@@ -75,23 +76,23 @@ def personal_action(
     config = load_personal(config_dir or get_default_config_dir())
     inbox = next((inbox for inbox in config.inboxes if Path(inbox.path) == source_root), None)
     if inbox is None:
-        raise click.ClickException("Источник больше не настроен.")
+        raise click.ClickException(t("review.source_missing"))
     data = data_dir or get_default_data_dir()
     data.mkdir(parents=True, exist_ok=True)
     platform = get_platform()
     try:
         mutex = platform.acquire_runner_mutex(timeout_ms=500)
     except Exception as exc:
-        raise click.ClickException("Сейчас выполняется другая операция Kempt. Повторите после её завершения.") from exc
+        raise click.ClickException(t("review.busy")) from exc
     try:
         with open_journal(data / "journal.db") as conn:
             item = pending_review(conn.raw, inbox, path)
             if item is None or item.key != key:
-                raise click.ClickException("Файл изменился или уже обработан. Обновите список.")
+                raise click.ClickException(t("review.item_changed"))
             records: list[tuple[str, str | None, str, str, str]] = []
             if action == "confirm":
                 reason, status = CONFIRMED, "approved"
-                message = "Перемещение подтверждено. Файл оставлен на месте."
+                message = t("review.confirmed")
                 l2_path = data / "l2_profiles.json"
                 if l2_path.is_file():
                     try:
@@ -100,17 +101,17 @@ def personal_action(
                         if updated:
                             l2.save(l2_path)
                     except Exception as l2_exc:
-                        message += f" (Предупреждение обучения: {l2_exc})"
+                        message += t("review.learning_warning", error=l2_exc)
             elif action == "return":
                 dst = item.original
                 if dst is None:
-                    raise click.ClickException("Исходный путь отсутствует в журнале.")
+                    raise click.ClickException(t("review.original_missing"))
                 guard = PolicyGuard(platform_inst=platform)
                 check_inbox(dst.parent, guard)
                 if is_link(dst) or dst.exists():
-                    raise click.ClickException(f"Исходное место занято: {dst}")
+                    raise click.ClickException(t("review.original_occupied", path=dst))
                 if not guard.check_operation(path, dst, "move")[0] or not platform.is_same_volume(path, dst):
-                    raise click.ClickException(f"Возврат в эту папку невозможен: {dst.parent}")
+                    raise click.ClickException(t("review.return_blocked", path=dst.parent))
                 repo = JournalRepository(conn)
                 engine = TransactionEngine(repository=repo, platform_inst=platform)
                 run = engine.begin_run(job_name="review-return", acquire_mutex=False)
@@ -127,7 +128,7 @@ def personal_action(
                     raise
                 reason, status = RETURNED, "rejected"
                 records.append((personal_file_key(dst, dst.lstat()), move.op_id, str(dst), reason, status))
-                message = f"Файл возвращён: {dst}"
+                message = t("review.returned", path=dst)
                 l2_path = data / "l2_profiles.json"
                 if l2_path.is_file():
                     try:
@@ -136,14 +137,14 @@ def personal_action(
                         if updated:
                             l2.save(l2_path)
                     except Exception as l2_exc:
-                        message += f" (Предупреждение обучения: {l2_exc})"
+                        message += t("review.learning_warning", error=l2_exc)
             elif action == "move":
                 rel_parts = [p.strip() for p in target_folder.replace("\\", "/").split("/") if p.strip()]
                 if not rel_parts or any(
                     part in (".", "..") or part.startswith(".") or sanitize_filename_component(part) != part
                     for part in rel_parts
                 ):
-                    raise click.ClickException("Укажите корректное имя подпапки назначения.")
+                    raise click.ClickException(t("review.folder_invalid"))
                 guard = PolicyGuard(platform_inst=platform)
                 check_inbox(source_root, guard)
                 target_dir = source_root.joinpath(*rel_parts)
@@ -151,7 +152,7 @@ def personal_action(
                     if part_path == source_root:
                         break
                     if is_link(part_path) or (part_path.exists() and not part_path.is_dir()):
-                        raise click.ClickException(f"Папка назначения недоступна: {part_path}")
+                        raise click.ClickException(t("review.target_unavailable", path=part_path))
                 dst = target_dir / path.name
                 stem, suffix = dst.stem, dst.suffix
                 for idx in range(2, 502):
@@ -159,9 +160,9 @@ def personal_action(
                         break
                     dst = target_dir / f"{stem} ({idx}){suffix}"
                 else:
-                    raise click.ClickException(f"Не найдено свободное имя в {target_dir}")
+                    raise click.ClickException(t("review.no_free_name", path=target_dir))
                 if not guard.check_operation(path, dst, "move")[0] or not platform.is_same_volume(path, dst):
-                    raise click.ClickException(f"Перемещение в эту папку невозможно: {target_dir}")
+                    raise click.ClickException(t("review.move_blocked", path=target_dir))
                 repo = JournalRepository(conn)
                 engine = TransactionEngine(repository=repo, platform_inst=platform)
                 run = engine.begin_run(job_name="review-move", acquire_mutex=False)
@@ -178,7 +179,7 @@ def personal_action(
                 # Non-fatal try/except ensures an L2 persistence error never fails an already-committed move.
                 rel_label = "/".join(rel_parts)
                 profile_id = scoped_profile_id(source_root, rel_label)
-                message = f"Файл перемещён в «{rel_label}» и добавлен как пример для обучения."
+                message = t("review.moved_learned", folder=rel_label)
                 try:
                     l2_path = data / "l2_profiles.json"
                     l2 = L2KNNClassifier.load(l2_path)
@@ -208,23 +209,21 @@ def personal_action(
                     )
                     l2.save(l2_path)
                 except Exception as l2_exc:
-                    message = (
-                        f"Файл перемещён в «{rel_label}», но профиль обучения не сохранён: {l2_exc}"
-                    )
+                    message = t("review.moved_learn_failed", folder=rel_label, error=l2_exc)
                 reason, status = CONFIRMED, "approved"
                 records.append((personal_file_key(dst, dst.lstat()), move.op_id, str(dst), reason, status))
             else:
                 if sys.platform != "win32":
-                    raise click.ClickException("Отправка в Корзину доступна в Windows.")
+                    raise click.ClickException(t("review.recycle_windows_only"))
                 if platform.is_cloud_placeholder(path) or platform.is_file_locked(path):
-                    raise click.ClickException("Файл занят или недоступен локально.")
+                    raise click.ClickException(t("review.file_busy"))
                 from send2trash.win.modern import send2trash
 
                 send2trash(str(path))
                 if path.exists():
-                    raise click.ClickException("Windows не переместила файл в Корзину.")
+                    raise click.ClickException(t("review.recycle_failed"))
                 reason, status = RECYCLED, "rejected"
-                message = "Файл перемещён в Корзину Windows."
+                message = t("review.recycled")
             records.append((item.key, item.op_id, str(path), reason, status))
             now = utc_now_iso()
             with conn.transaction():

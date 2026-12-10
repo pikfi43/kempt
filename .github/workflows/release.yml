@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Check that the tag matches the package version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $iss = (Select-String -Path packaging/kempt.iss -Pattern '#define MyAppVersion "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}" -or $iss -ne $version) {
+            throw "Tag ${{ github.ref_name }}, pyproject $version and kempt.iss $iss must match"
+          }
+
+      - name: Install Kempt and PyInstaller
+        run: pip install -e ".[gui,dev]" pyinstaller
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -q
+
+      - name: Build Kempt.exe and worker
+        shell: pwsh
+        run: ./packaging/build_release.ps1
+
+      - name: Smoke-test the packaged worker
+        shell: pwsh
+        run: |
+          & dist/Kempt/worker/KemptCLI/KemptCLI.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "KemptCLI.exe --help failed" }
+          # A missing personal.toml makes "run" print a translated error: this loads the locale files.
+          $empty = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "no-config")
+          $out = & dist/Kempt/worker/KemptCLI/KemptCLI.exe --lang ru run --config-dir $empty 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 30 -or $out -notmatch "[\u0400-\u04FF]") { throw "Localized error expected, got: $out" }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Kempt-win64.zip
+            dist/Kempt-win64.zip.sha256
+          generate_release_notes: true

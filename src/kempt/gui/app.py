@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from kempt.core.config.loader import get_default_config_dir, get_default_data_dir
+from kempt.core.i18n import t
 from kempt.gui.bridge import KemptBridge
 
 
@@ -57,11 +58,9 @@ class MainWindow(QMainWindow):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Kempt — Умный планировщик файлов")
         self.resize(1280, 800)
         self.setMinimumSize(960, 600)
 
-        # Set branded window icon
         icon_path = Path(__file__).resolve().parent.parent.parent.parent / "assets" / "icon.ico"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
@@ -78,17 +77,17 @@ class MainWindow(QMainWindow):
         profile = QWebEngineProfile.defaultProfile()
         profile.setUrlRequestInterceptor(self.interceptor)
 
-        # Create Bridge and WebChannel
         self.bridge = KemptBridge(config_dir=self.config_dir, data_dir=self.data_dir, parent=self)
         self.channel = QWebChannel(self)
         self.channel.registerObject("bridge", self.bridge)
+        # The bridge has applied the configured language; title and tray follow it.
+        self.setWindowTitle(t("app.window_title"))
+        self.bridge.language_changed.connect(lambda _language: self._retranslate())
 
-        # Create WebEngineView
         self.view = QWebEngineView(self)
         self.view.setStyleSheet("background-color: #0f0e0d;")
         self.view.page().setBackgroundColor(QColor("#0f0e0d"))
 
-        # Configure WebEngine Settings
         settings = self.view.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
@@ -96,13 +95,13 @@ class MainWindow(QMainWindow):
 
         self.view.page().setWebChannel(self.channel)
 
-        # Load frontend/index.html
         frontend_index = Path(__file__).parent / "frontend" / "index.html"
         self.view.load(QUrl.fromLocalFile(str(frontend_index.resolve())))
 
         self.setCentralWidget(self.view)
         self._force_quit = False
         self.tray_icon: QSystemTrayIcon | None = None
+        self._tray_actions: dict[str, QAction] = {}
         self._setup_tray(icon_path)
 
     def _setup_tray(self, icon_path: Path) -> None:
@@ -113,30 +112,41 @@ class MainWindow(QMainWindow):
             tray.setIcon(QIcon(str(icon_path)))
         else:
             tray.setIcon(self.windowIcon())
-        tray.setToolTip("Kempt — умный планировщик файлов")
+        tray.setToolTip(t("tray.tooltip"))
 
         menu = QMenu(self)
-        open_act = QAction("Открыть Kempt", self)
+        open_act = QAction(t("tray.open"), self)
         open_act.triggered.connect(self._restore_from_tray)
         menu.addAction(open_act)
 
-        preview_act = QAction("Проверить файлы", self)
+        preview_act = QAction(t("tray.preview"), self)
         preview_act.triggered.connect(lambda: self._tray_run(True))
         menu.addAction(preview_act)
 
-        cleanup_act = QAction("Убрать сейчас", self)
+        cleanup_act = QAction(t("tray.cleanup"), self)
         cleanup_act.triggered.connect(lambda: self._tray_run(False))
         menu.addAction(cleanup_act)
 
         menu.addSeparator()
-        quit_act = QAction("Выход", self)
+        quit_act = QAction(t("tray.quit"), self)
         quit_act.triggered.connect(self._quit_app)
         menu.addAction(quit_act)
 
+        self._tray_actions = {
+            "tray.open": open_act, "tray.preview": preview_act,
+            "tray.cleanup": cleanup_act, "tray.quit": quit_act,
+        }
         tray.setContextMenu(menu)
         tray.activated.connect(self._on_tray_activated)
         tray.show()
         self.tray_icon = tray
+
+    def _retranslate(self) -> None:
+        self.setWindowTitle(t("app.window_title"))
+        if self.tray_icon is not None:
+            self.tray_icon.setToolTip(t("tray.tooltip"))
+        for key, action in self._tray_actions.items():
+            action.setText(t(key))
 
     def _restore_from_tray(self) -> None:
         self.showNormal()
@@ -157,7 +167,7 @@ class MainWindow(QMainWindow):
     def _quit_app(self) -> None:
         if self.bridge.runner_svc.is_running:
             self._restore_from_tray()
-            QMessageBox.information(self, "Kempt", "Дождитесь окончания операции перед выходом.")
+            QMessageBox.information(self, "Kempt", t("app.wait_exit"))
             return
         self._force_quit = True
         if self.tray_icon is not None:
@@ -169,7 +179,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.bridge.runner_svc.is_running:
             event.ignore()
-            QMessageBox.information(self, "Kempt", "Дождитесь окончания операции перед закрытием окна.")
+            QMessageBox.information(self, "Kempt", t("app.wait_close"))
             return
         if self.tray_icon is not None and not self._force_quit and self.isVisible():
             event.ignore()

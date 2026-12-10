@@ -1,4 +1,4 @@
-"""12-State Deterministic Crash Recovery Engine (Spec §8.3/§8.4, Invariant I3).
+"""Crash recovery engine for the 12 transaction/operation states (Invariant I3).
 
 Reconciles in-flight transactions and orphaned staging files upon runner startup.
 """
@@ -80,7 +80,7 @@ class CrashRecoveryEngine:
 
         self.platform = platform_inst or get_platform()
         self.quarantine_root = quarantine_root
-        # Invariant I1: All file deletions delegate strictly through PurgeManager
+        # Invariant I1: All file deletions delegate through PurgeManager
         self.purge_manager = PurgeManager(platform_inst=self.platform)
 
     def recover(self, search_roots: list[Path] | None = None) -> RecoveryReport:
@@ -133,7 +133,7 @@ class CrashRecoveryEngine:
         expected_hash = op.hash_blake3
 
         # -------------------------------------------------------------
-        # Intra-Volume Recovery Matrix (Spec §8.3, Rows 1-4)
+        # Intra-Volume Recovery Matrix (rows 1-4)
         # -------------------------------------------------------------
         if not is_cross:
             src_exists = self._path_exists(src)
@@ -194,7 +194,7 @@ class CrashRecoveryEngine:
                 )
 
         # -------------------------------------------------------------
-        # Cross-Volume Recovery Matrix (Spec §8.3, Rows 5-14)
+        # Cross-Volume Recovery Matrix (rows 5-14)
         # -------------------------------------------------------------
         staging_exists = staging is not None and self._path_exists(staging)
         dst_exists = self._path_exists(dst)

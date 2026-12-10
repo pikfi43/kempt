@@ -46,7 +46,7 @@ class ConnectionConfig:
 
 
 class JournalConnection:
-    """Thread-confined wrapper around sqlite3.Connection with robust transaction management."""
+    """Thread-confined wrapper around sqlite3.Connection with transaction management."""
 
     def __init__(self, raw_conn: sqlite3.Connection, config: ConnectionConfig) -> None:
         self._raw_conn = raw_conn
@@ -156,7 +156,6 @@ class JournalConnection:
 
         with self._lock:
             if self._savepoint_depth == 0 and not self.raw.in_transaction:
-                # Top-level transaction
                 self.execute(f"BEGIN {mode}")
                 self._savepoint_depth = 1
                 try:

@@ -41,16 +41,16 @@ def test_pause_marker_toggles(bridge, tmp_path):
 
 
 def test_every_frontend_call_has_a_bridge_slot(bridge):
-    called = set(re.findall(r'call\("([a-z_]+)"', FRONTEND.read_text(encoding="utf-8")))
+    called = set(re.findall(r'call\("([a-z0-9_]+)"', FRONTEND.read_text(encoding="utf-8")))
     assert called, "app.js no longer uses call(...)"
     assert all(callable(getattr(bridge, name, None)) for name in called), called
 
 
 def test_bridge_exposes_no_unused_legacy_slots(bridge):
-    called = set(re.findall(r'call\("([a-z_]+)"', FRONTEND.read_text(encoding="utf-8")))
+    called = set(re.findall(r'call\("([a-z0-9_]+)"', FRONTEND.read_text(encoding="utf-8")))
     slots = {
         bridge.metaObject().method(i).name().data().decode()
         for i in range(bridge.metaObject().methodOffset(), bridge.metaObject().methodCount())
     }
-    signals = {"runner_event", "runner_finished"}
+    signals = {"runner_event", "runner_finished", "language_changed"}
     assert slots - signals == called

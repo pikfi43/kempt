@@ -15,6 +15,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
+from kempt.core.i18n import get_language, t
 from kempt.platform.process import cli_command
 
 
@@ -45,7 +46,7 @@ class RunnerService(QObject):
     def start_run(self, dry_run: bool = False) -> dict[str, Any]:
         """Launches the CLI runner subprocess for the personal sorting job."""
         if self.is_running:
-            return {"ok": False, "message": "Уже идёт выполнение другого задания."}
+            return {"ok": False, "message": t("service.busy")}
 
         run_mode = "dry-run" if dry_run else "auto"
         args = [
@@ -64,19 +65,19 @@ class RunnerService(QObject):
 
     def start_rollback(self, run_id: str) -> dict[str, Any]:
         if self.is_running:
-            return {"ok": False, "message": "Уже идёт выполнение другого задания."}
+            return {"ok": False, "message": t("service.busy")}
         self._start(["rollback", "--run", run_id, "--data-dir", str(self.data_dir)])
         return {"ok": True}
 
     def start_rollback_file(self, file_path: str) -> dict[str, Any]:
         if self.is_running:
-            return {"ok": False, "message": "Уже идёт выполнение другого задания."}
+            return {"ok": False, "message": t("service.busy")}
         self._start(["rollback", "--file", file_path, "--data-dir", str(self.data_dir)])
         return {"ok": True}
 
     def start_review(self, action: str, root: str, path: str, key: str, target_folder: str = "") -> dict[str, Any]:
         if self.is_running:
-            return {"ok": False, "message": "Уже идёт выполнение другого задания."}
+            return {"ok": False, "message": t("service.busy")}
         args = [
             "review", "personal-action", action, "--source-root", root,
             "--file", path, "--key", key, "--config-dir", str(self.config_dir), "--data-dir", str(self.data_dir),
@@ -88,7 +89,7 @@ class RunnerService(QObject):
 
     def start_conflict_resolution(self, op_id: str) -> dict[str, Any]:
         if self.is_running:
-            return {"ok": False, "message": "Уже идёт выполнение другого задания."}
+            return {"ok": False, "message": t("service.busy")}
         self._start(["review", "resolve-recovery", op_id, "--data-dir", str(self.data_dir)])
         return {"ok": True}
 
@@ -96,24 +97,24 @@ class RunnerService(QObject):
         self._stdout = b""
         self._cancel_file = cancel_file
         self.is_running = True
-        executable, args = cli_command(args)
+        executable, args = cli_command(["--lang", get_language(), *args])
         self.process.start(executable, args)
 
     def cancel_run(self) -> dict[str, Any]:
         """Requests cooperative cancellation after the current atomic file operation finishes."""
         if not self.is_running:
-            return {"ok": True, "message": "Процесс не запущен."}
+            return {"ok": True, "message": t("service.not_running")}
         if self._cancel_file is None:
-            return {"ok": False, "message": "Для этой операции остановка недоступна."}
+            return {"ok": False, "message": t("service.stop_unavailable")}
         cancel_marker = self._cancel_file
         try:
             cancel_marker.parent.mkdir(parents=True, exist_ok=True)
             cancel_marker.touch()
         except OSError as exc:
-            return {"ok": False, "message": f"Не удалось создать сигнал остановки: {exc}"}
+            return {"ok": False, "message": t("service.stop_signal_failed", error=exc)}
         return {
             "ok": True,
-            "message": "Остановка запрошена. Текущая операция с файлом завершится безопасно.",
+            "message": t("service.stop_requested"),
         }
 
     def _on_stdout(self, flush: bool = False) -> None:
@@ -131,7 +132,6 @@ class RunnerService(QObject):
                     self.runStarted.emit(evt)
                 self.eventReceived.emit(evt)
             except Exception:
-                # Text log output
                 self.eventReceived.emit({"type": "log", "message": line})
 
     def _on_stderr(self) -> None:
@@ -154,7 +154,7 @@ class RunnerService(QObject):
             try:
                 self._cancel_file.unlink(missing_ok=True)
             except OSError as exc:
-                self.eventReceived.emit({"type": "warning", "message": f"Не удалось убрать сигнал остановки: {exc}"})
+                self.eventReceived.emit({"type": "warning", "message": t("service.stop_cleanup_failed", error=exc)})
             self._cancel_file = None
         if exit_status == QProcess.ExitStatus.CrashExit:
             exit_code = 30

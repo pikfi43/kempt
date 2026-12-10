@@ -40,7 +40,7 @@ def _is_reparse_or_junction(platform: Platform, path: Path) -> bool:
 def _validate_quarantine_confinement(
     quarantine_dir: Path | str, platform_inst: Platform | None = None
 ) -> Path:
-    """Verifies that quarantine_dir is strictly confined and not a filesystem root, system folder, or reparse point."""
+    """Verifies that quarantine_dir is confined and not a filesystem root, system folder, or reparse point."""
     raw = str(quarantine_dir).strip()
     if not raw:
         raise PurgeSecurityViolation(
@@ -64,7 +64,6 @@ def _validate_quarantine_confinement(
 
     norm = str(resolved).lower().replace("/", "\\")
 
-    # Check filesystem root
     if (
         resolved == Path(resolved.anchor)
         or str(resolved) in ("/", "\\")
@@ -85,7 +84,6 @@ def _validate_quarantine_confinement(
             f"Invariant I1 Violation: Quarantine directory cannot reside within protected volume artifact: '{quarantine_dir}'."
         )
 
-    # Check Windows system folders
     system_protected = set()
     for env_k in ("WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
         val = os.environ.get(env_k)
@@ -129,7 +127,7 @@ class PurgeManager:
         self.platform.delete_file(p)
 
     def purge_empty_directory(self, path: Path | str, confirmed: bool = False) -> bool:
-        """Removes an empty directory non-recursively (Spec §8.5, Invariant I1).
+        """Removes an empty directory non-recursively (Invariant I1).
 
         Args:
             path: Target directory path to delete.
@@ -225,7 +223,6 @@ class PurgeManager:
             for f in files:
                 item = Path(root) / f
 
-                # Skip reparse points or symlinks
                 if _is_reparse_or_junction(self.platform, item):
                     continue
 

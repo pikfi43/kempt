@@ -10,6 +10,7 @@ import click
 
 from kempt.core.config.loader import get_default_data_dir
 from kempt.core.db.connection import open_journal
+from kempt.core.i18n import t
 from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.models.records import RollbackTarget, utc_now_iso
 from kempt.core.personal import personal_file_key
@@ -24,17 +25,17 @@ def parse_since(raw: str, *, force: bool, now: datetime | None = None) -> str:
         moment = datetime.fromisoformat(raw.strip())
     except ValueError as exc:
         raise click.BadParameter(
-            "укажите дату и время, например 2026-12-10T18:00", param_hint="--since"
+            t("rollback.since_invalid"), param_hint="--since"
         ) from exc
     if moment.tzinfo is None:
         moment = moment.astimezone()  # the user types local Windows time
     moment = moment.astimezone(UTC)
     current = now or datetime.now(UTC)
     if moment > current:
-        raise click.BadParameter("время в будущем", param_hint="--since")
+        raise click.BadParameter(t("rollback.since_future"), param_hint="--since")
     if current - moment > timedelta(hours=24) and not force:
         raise click.BadParameter(
-            "откат больше чем за 24 часа вернёт очень много файлов; добавьте --force, если это и нужно",
+            t("rollback.since_too_old"),
             param_hint="--since",
         )
     return moment.isoformat()
@@ -81,10 +82,9 @@ def rollback_cmd(
     journal_path = dt_dir / "journal.db"
 
     if not journal_path.exists():
-        click.echo("No journal database found to roll back.", err=True)
+        click.echo(t("rollback.no_journal"), err=True)
         sys.exit(1)
 
-    # Determine scope
     scope: RollbackTarget
     target_val: str
 
@@ -101,7 +101,7 @@ def rollback_cmd(
         scope = RollbackTarget.SINCE
         target_val = parse_since(since_time, force=force)
     else:
-        click.echo("Error: Please specify one of --tx, --run, --file, or --since.", err=True)
+        click.echo(t("rollback.no_scope"), err=True)
         sys.exit(1)
 
     conn = open_journal(journal_path)
@@ -111,7 +111,7 @@ def rollback_cmd(
     try:
         mutex = platform.acquire_runner_mutex(timeout_ms=500)
     except Exception as exc:
-        raise click.ClickException(f"Kempt is busy: {exc}") from exc
+        raise click.ClickException(t("rollback.busy", error=exc)) from exc
     try:
         summary = mgr.rollback(
             scope=scope,
@@ -155,13 +155,13 @@ def rollback_cmd(
         mutex.release()
         conn.close()
 
-    click.echo(f"\nRollback Summary ({summary.scope.upper()}={summary.target_value}):")
-    click.echo(f"  Operations Reverted: {summary.reverted_count}")
-    click.echo(f"  Operations Skipped:  {summary.skipped_count}")
+    click.echo("\n" + t("rollback.summary", scope=summary.scope.upper(), target=summary.target_value))
+    click.echo(t("rollback.reverted", count=summary.reverted_count))
+    click.echo(t("rollback.skipped", count=summary.skipped_count))
     for res in summary.results:
         click.echo(f"  - [{res.status}] {res.original_dst} -> {res.restored_to}")
         if res.warning:
-            click.echo(f"    Warning: {res.warning}")
+            click.echo(t("rollback.warning", warning=res.warning))
     click.echo("")
 
     sys.exit(1 if summary.skipped_count else 0)

@@ -57,14 +57,14 @@ def test_runner_check_system_conditions_power_idle_fullscreen(tmp_path: Path) ->
     platform.simulated_idle_seconds = 10.0
     ok, reason = runner.check_system_conditions(job)
     assert not ok
-    assert reason and "Пользователь активен" in reason
+    assert reason and "The user is active" in reason
     platform.simulated_idle_seconds = 600.0
 
     # Fullscreen blocks
     platform.simulated_fullscreen = True
     ok, reason = runner.check_system_conditions(job)
     assert not ok
-    assert reason and "полноэкранное" in reason
+    assert reason and "full-screen" in reason
 
 
 @pytest.mark.unit

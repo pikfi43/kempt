@@ -36,8 +36,8 @@ def test_text_events_are_human_readable(tmp_path: Path) -> None:
     ])
     assert result.exit_code == 0, result.output
     assert not any(line.startswith("{") for line in result.output.splitlines())
-    assert "проверка без перемещений" in result.output
-    assert "Готово: перемещено 2, на проверку 1" in result.output
+    assert "dry run without moves" in result.output
+    assert "Done: moved 2, to review 1" in result.output
 
 
 @pytest.mark.unit
@@ -89,3 +89,52 @@ def test_since_naive_time_is_local(monkeypatch) -> None:
 def test_appdata_inbox_is_skipped_with_an_explanation() -> None:
     with pytest.raises(ValueError, match="AppData"):
         check_inbox(Path(os.environ["APPDATA"]), PolicyGuard())
+
+
+@pytest.mark.unit
+def test_lang_option_switches_cli_output_between_english_and_russian(tmp_path: Path) -> None:
+    from kempt.core import i18n
+
+    _, config, data = _setup(tmp_path)
+    args = ["run", "--mode", "dry-run", "--config-dir", str(config), "--data-dir", str(data)]
+    english = CliRunner().invoke(cli, args)
+    assert "Done: moved 2, to review 1" in english.output
+    assert "Готово" not in english.output
+
+    i18n.reset()
+    russian = CliRunner().invoke(cli, ["--lang", "ru", *args])
+    assert russian.exit_code == 0, russian.output
+    assert "Готово: перемещено 2, на проверку 1" in russian.output
+    assert "Done:" not in russian.output
+
+
+@pytest.mark.unit
+def test_rollback_since_error_is_localized() -> None:
+    from kempt.core import i18n
+
+    with pytest.raises(click.BadParameter, match="specify a date and time"):
+        parse_since("garbage", force=False)
+    i18n.set_language("ru")
+    with pytest.raises(click.BadParameter, match="укажите дату и время"):
+        parse_since("garbage", force=False)
+
+
+@pytest.mark.unit
+def test_default_folders_follow_language_and_aliases_accept_both(tmp_path: Path) -> None:
+    from kempt.core import i18n
+    from kempt.core.document_sort import default_document_folders
+    from kempt.gui.services.personal_service import suggested_inbox
+
+    assert default_document_folders()["reports"] == "Reports"
+    assert suggested_inbox(tmp_path, "Inbox").routes["review"] == "_Review"
+    i18n.set_language("ru")
+    assert default_document_folders()["reports"] == "Отчёты"
+    assert suggested_inbox(tmp_path, "Inbox").routes["review"] == "_На проверку"
+    i18n.set_language("en")
+    (tmp_path / "Изображения").mkdir()
+    (tmp_path / "Documents").mkdir()
+    (tmp_path / "Documents" / "Договоры").mkdir()
+    found = suggested_inbox(tmp_path, "Inbox", organize_documents=True)
+    assert found.routes["images"] == "Изображения"
+    assert found.document_folders["contracts"] == "Договоры"
+    assert found.document_folders["reports"] == "Reports"

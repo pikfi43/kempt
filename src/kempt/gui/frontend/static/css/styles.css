@@ -293,3 +293,8 @@ main > section:not([hidden]), dialog[open] { animation: appear 220ms ease-out bo
 ::-webkit-scrollbar-track { background: #191613; }
 ::-webkit-scrollbar-thumb { background: #463a2f; border-radius: 999px; border: 2px solid #191613; }
 ::-webkit-scrollbar-thumb:hover { background: #6b533e; }
+
+.help-steps { list-style: none; margin: 0; padding: 0; max-width: 820px; }
+.help-step { display: flex; align-items: flex-start; gap: 16px; }
+.help-step .step-num { width: 32px; height: 32px; font-size: 15px; }
+.age-field select { min-width: 120px; }

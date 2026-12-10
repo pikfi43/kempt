@@ -1,4 +1,4 @@
-"""Transaction Engine and File Movement Subsystem for Kempt (Milestone M2).
+"""Transaction Engine and File Movement Subsystem for Kempt.
 
 Enforces:
     I1: Isolated file purges and deletion confinement.
@@ -20,6 +20,7 @@ from typing import Any
 
 from kempt.core.db.connection import JournalConnection
 from kempt.core.db.repository import JournalRepository
+from kempt.core.i18n import t
 from kempt.core.models.records import (
     OperationRecord,
     OpState,
@@ -366,7 +367,7 @@ class TransactionEngine:
             self.repository.update_operation_state(op.op_id, OpState.COMMITTED)
         except Exception as exc:
             raise JournalUpdateError(
-                f"Файл перемещён, но журнал не обновлён. Нужно восстановление: {dst}"
+                t("tx.journal_stale_move", path=dst)
             ) from exc
         op.state = OpState.COMMITTED.value
         op.updated_at = utc_now_iso()
@@ -403,7 +404,6 @@ class TransactionEngine:
         except Exception:
             file_id_str = None
 
-        # Check destination volume disk space
         check_target = dst.parent if dst.parent.exists() else Path(dst.anchor)
         free_space = self.platform.get_disk_free_space(check_target)
         if free_space.free_user_bytes < (file_size + DISK_SAFETY_MARGIN_BYTES):
@@ -442,7 +442,6 @@ class TransactionEngine:
             src_hash, _bytes_copied = self._stream_copy_with_hash(src, staging_path)
             op.hash_blake3 = src_hash
 
-            # Flush OS buffers
             self.platform.flush_file_buffers(staging_path)
 
             # Preserve Alternate Data Streams (:Zone.Identifier)
@@ -495,7 +494,7 @@ class TransactionEngine:
                 self.repository.update_operation_state(op.op_id, OpState.COMMITTED)
             except Exception as exc:
                 raise JournalUpdateError(
-                    f"Файл опубликован и исходник в карантине, но журнал не обновлён: {dst}"
+                    t("tx.journal_stale_publish", path=dst)
                 ) from exc
             op.state = OpState.COMMITTED.value
             op.updated_at = utc_now_iso()

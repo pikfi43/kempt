@@ -70,7 +70,7 @@ def test_purge_quarantine_is_itself_junction_rejected(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_purge_quarantine_boundary_confinement_relative_check(tmp_path: Path) -> None:
-    """Invariant I1: Deletion strictly confined to files residing relative to resolved quarantine."""
+    """Invariant I1: Deletion confined to files residing relative to resolved quarantine."""
     quarantine = tmp_path / "quarantine"
     quarantine.mkdir()
 

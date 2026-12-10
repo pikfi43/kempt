@@ -105,7 +105,6 @@ class FileScanner:
                         if self.skip_hidden and entry.name.startswith("."):
                             continue
 
-                        # Check reparse point (Invariant I11)
                         if self.skip_reparse_points and (
                             entry.is_symlink() or self.platform.is_reparse_point(Path(entry.path))
                         ):
@@ -142,7 +141,6 @@ class FileScanner:
         # Cloud placeholder check (Invariant I12)
         is_cloud = self.platform.is_cloud_placeholder(file_path)
 
-        # Hidden attribute check
         is_hidden = entry.name.startswith(".")
         if hasattr(st, "st_file_attributes") and (st.st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN):
             is_hidden = True

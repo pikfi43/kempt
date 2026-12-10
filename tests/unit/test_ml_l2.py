@@ -1,4 +1,4 @@
-"""Unit tests for Phase Ф6: L2 Trainable Classifier (kNN, Centroid, Wilson confidence)."""
+"""Unit tests for the L2 trainable classifier (kNN, Centroid, Wilson confidence)."""
 
 from __future__ import annotations
 

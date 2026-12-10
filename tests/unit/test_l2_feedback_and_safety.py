@@ -171,7 +171,7 @@ def test_l2_feedback_loop_confirm_return_and_rollback(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_l2_profiles_strictly_isolated_between_desktop_and_downloads(tmp_path: Path) -> None:
+def test_l2_profiles_isolated_between_desktop_and_downloads(tmp_path: Path) -> None:
     """Profiles with identical relative folder names in Desktop vs Downloads never collide."""
     desktop = tmp_path / "Desktop"
     downloads = tmp_path / "Downloads"
@@ -238,7 +238,7 @@ def test_review_move_succeeds_even_if_l2_save_fails(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert (inbox_dir / "Documents" / "Test" / "safe_move.xyz").is_file()
     payload = json.loads(res.output.strip().splitlines()[-1])
-    assert "не сохранён" in payload["message"]
+    assert "not saved" in payload["message"]
 
 
 @pytest.mark.unit

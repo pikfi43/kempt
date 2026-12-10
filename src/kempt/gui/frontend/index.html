@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,76 +12,77 @@
 <body>
   <aside class="sidebar">
     <div class="brand"><span class="brand-icon glyph" aria-hidden="true">&#xE8B7;</span><span>Kempt</span></div>
-    <nav aria-label="Разделы">
-      <button data-view="home" aria-current="page"><span class="glyph" aria-hidden="true">&#xE80F;</span>Главная</button>
-      <button data-view="sources"><span class="glyph" aria-hidden="true">&#xE8B7;</span>Папки и правила</button>
-      <button data-view="review"><span class="glyph" aria-hidden="true">&#xE7B8;</span><span>На проверку</span><span class="nav-badge" id="review-badge" hidden>0</span></button>
-      <button data-view="history"><span class="glyph" aria-hidden="true">&#xE81C;</span>История</button>
+    <nav data-i18n-aria-label="ui.nav_aria">
+      <button data-view="home" aria-current="page"><span class="glyph" aria-hidden="true">&#xE80F;</span><span data-i18n="ui.nav_home"></span></button>
+      <button data-view="sources"><span class="glyph" aria-hidden="true">&#xE8B7;</span><span data-i18n="ui.nav_sources"></span></button>
+      <button data-view="review"><span class="glyph" aria-hidden="true">&#xE7B8;</span><span data-i18n="ui.nav_review"></span><span class="nav-badge" id="review-badge" hidden>0</span></button>
+      <button data-view="history"><span class="glyph" aria-hidden="true">&#xE81C;</span><span data-i18n="ui.nav_history"></span></button>
+      <button data-view="help"><span class="glyph" aria-hidden="true">&#xE897;</span><span data-i18n="ui.nav_help"></span></button>
     </nav>
     <div class="sidebar-controls">
-      <button id="toggle-pause" disabled><span class="glyph" aria-hidden="true">&#xE71A;</span><span id="pause-label">Остановить Kempt</span></button>
-      <p class="small" id="pause-description">Ставит ручную и ежедневную уборку на паузу.</p>
+      <button id="toggle-pause" disabled><span class="glyph" aria-hidden="true">&#xE71A;</span><span id="pause-label" data-i18n="ui.pause_label_stop"></span></button>
+      <p class="small" id="pause-description" data-i18n="ui.pause_desc_stop"></p>
     </div>
   </aside>
   <main>
     <div id="notice" role="status" hidden></div>
     <section id="home">
-      <h1>Уборка файлов</h1>
-      <p class="subtitle">Разложите файлы с Рабочего стола и из Загрузок по своим папкам.</p>
-      <div class="kpi-strip" aria-label="Сводка">
-        <div class="kpi-tile"><span class="kpi-label">Разобрано файлов</span><strong class="kpi-value" id="kpi-moved">0</strong></div>
-        <div class="kpi-tile"><span class="kpi-label">На проверке</span><strong class="kpi-value" id="kpi-review">0</strong></div>
-        <div class="kpi-tile"><span class="kpi-label">Обученных профилей</span><strong class="kpi-value" id="kpi-l2">0</strong></div>
-        <div class="kpi-tile"><span class="kpi-label">Защита</span><strong class="kpi-value" id="kpi-guard">Активна</strong></div>
+      <h1 data-i18n="ui.home_title"></h1>
+      <p class="subtitle" data-i18n="ui.home_subtitle"></p>
+      <div class="kpi-strip" data-i18n-aria-label="ui.kpi_aria">
+        <div class="kpi-tile"><span class="kpi-label" data-i18n="ui.kpi_moved"></span><strong class="kpi-value" id="kpi-moved">0</strong></div>
+        <div class="kpi-tile"><span class="kpi-label" data-i18n="ui.kpi_review"></span><strong class="kpi-value" id="kpi-review">0</strong></div>
+        <div class="kpi-tile"><span class="kpi-label" data-i18n="ui.kpi_profiles"></span><strong class="kpi-value" id="kpi-l2">0</strong></div>
+        <div class="kpi-tile"><span class="kpi-label" data-i18n="ui.kpi_guard"></span><strong class="kpi-value" id="kpi-guard" data-i18n="ui.guard_active"></strong></div>
       </div>
       <article class="card onboarding-card" id="onboarding-card" hidden>
-        <div class="card-top"><h2>Быстрый старт за 3 шага</h2><span class="pill active">Безопасный режим</span></div>
+        <div class="card-top"><h2 data-i18n="ui.onboarding_title"></h2><span class="pill active" data-i18n="ui.onboarding_badge"></span></div>
         <div class="onboarding-steps">
-          <div class="step-chip"><span class="step-num">1</span><span>Проверьте папки назначения</span></div>
-          <div class="step-chip"><span class="step-num">2</span><span>Нажмите «Проверить файлы» без переноса</span></div>
-          <div class="step-chip"><span class="step-num">3</span><span>Включите ежедневную уборку</span></div>
+          <div class="step-chip"><span class="step-num">1</span><span data-i18n="ui.onboarding_step1"></span></div>
+          <div class="step-chip"><span class="step-num">2</span><span data-i18n="ui.onboarding_step2"></span></div>
+          <div class="step-chip"><span class="step-num">3</span><span data-i18n="ui.onboarding_step3"></span></div>
         </div>
       </article>
       <div class="dashboard">
         <article class="card action-card">
           <div class="card-icon glyph" aria-hidden="true">&#xE71C;</div>
-          <h2>Убрать сейчас</h2>
-          <p>Посмотрите, куда попадут файлы, или сразу запустите уборку по сохранённым правилам.</p>
+          <h2 data-i18n="ui.action_title"></h2>
+          <p data-i18n="ui.action_desc"></p>
           <div class="actions">
-            <button class="primary" id="preview" disabled>Проверить файлы</button>
-            <button id="cleanup" disabled>Начать уборку</button>
+            <button class="primary" id="preview" data-i18n="ui.preview" disabled></button>
+            <button id="cleanup" data-i18n="ui.cleanup" disabled></button>
           </div>
           <p class="small" id="active-sources"></p>
           <p class="small" id="last-run"></p>
-          <label class="switch-row startup-row"><span>Открывать при входе в Windows</span>
+          <label class="switch-row startup-row"><span data-i18n="ui.startup_label"></span>
             <input type="checkbox" id="windows-startup" role="switch" disabled><span class="switch" aria-hidden="true"></span>
           </label>
         </article>
         <article class="card">
           <div class="card-top">
             <div class="card-icon glyph" aria-hidden="true">&#xE823;</div>
-            <span class="pill" id="schedule-state">Загрузка</span>
+            <span class="pill" id="schedule-state" data-i18n="ui.schedule_loading"></span>
           </div>
-          <h2>Ежедневная уборка</h2>
-          <label class="switch-row"><span>Автозапуск</span>
+          <h2 data-i18n="ui.schedule_title"></h2>
+          <label class="switch-row"><span data-i18n="ui.schedule_auto"></span>
             <input type="checkbox" id="auto-enabled" role="switch" disabled><span class="switch" aria-hidden="true"></span>
           </label>
           <div class="schedule-fields">
-            <label>Время<input type="time" id="schedule-at" required></label>
-            <label>Действие<select id="schedule-mode"><option value="auto">Разложить файлы</option><option value="dry-run">Только проверить</option></select></label>
+            <label><span data-i18n="ui.schedule_time"></span><input type="time" id="schedule-at" required></label>
+            <label><span data-i18n="ui.schedule_action"></span><select id="schedule-mode"><option value="auto" data-i18n="ui.mode_auto"></option><option value="dry-run" data-i18n="ui.mode_dry_run"></option></select></label>
           </div>
-          <label class="small check"><input type="checkbox" id="catch-up"> Запустить после пропуска</label>
-          <label class="small check"><input type="checkbox" id="cond-ac"> Только при питании от сети</label>
-          <label class="small check"><input type="checkbox" id="cond-fullscreen"> Пропускать в полноэкранном режиме / играх</label>
+          <label class="small check"><input type="checkbox" id="catch-up"> <span data-i18n="ui.cond_catch_up"></span></label>
+          <label class="small check"><input type="checkbox" id="cond-ac"> <span data-i18n="ui.cond_ac"></span></label>
+          <label class="small check"><input type="checkbox" id="cond-fullscreen"> <span data-i18n="ui.cond_fullscreen"></span></label>
           <p class="small" id="next-run"></p>
-          <button id="save-schedule" disabled>Сохранить расписание</button>
+          <button id="save-schedule" data-i18n="ui.save_schedule" disabled></button>
         </article>
       </div>
       <article class="card" id="run-panel" hidden>
         <div class="card-top">
-          <h2 id="run-title">Результат проверки</h2>
+          <h2 id="run-title" data-i18n="ui.run_title_default"></h2>
           <div class="actions">
-            <button id="cancel-run" class="danger" hidden>Остановить</button>
+            <button id="cancel-run" class="danger" data-i18n="ui.cancel_run" hidden></button>
             <span class="pill" id="run-state"></span>
           </div>
         </div>
@@ -89,50 +90,63 @@
         <p id="run-summary"></p>
         <div id="run-warnings"></div>
         <div id="plan-container" class="table-scroll" hidden>
-          <table><thead><tr><th scope="col">Файл</th><th scope="col">Куда переместится</th><th scope="col">Почему</th></tr></thead><tbody id="plan"></tbody></table>
+          <table><thead><tr><th scope="col" data-i18n="ui.col_file"></th><th scope="col" data-i18n="ui.col_destination"></th><th scope="col" data-i18n="ui.col_reason"></th></tr></thead><tbody id="plan"></tbody></table>
         </div>
       </article>
       <article class="card current-card">
-        <div><h2>Куда попадут файлы</h2><p>Настройте подпапки отдельно для каждого места. Неопознанные файлы можно собрать в папке «На проверку».</p></div>
-        <button data-target="sources">Настроить папки <span aria-hidden="true">→</span></button>
+        <div><h2 data-i18n="ui.current_title"></h2><p data-i18n="ui.current_desc"></p></div>
+        <button data-target="sources"><span data-i18n="ui.current_button"></span> <span aria-hidden="true">→</span></button>
       </article>
     </section>
     <section id="sources" hidden>
-      <h1>Папки и правила</h1>
-      <p class="subtitle">Kempt проверяет файлы верхнего уровня и может разложить документы из Загрузок по темам.</p>
+      <h1 data-i18n="ui.sources_title"></h1>
+      <p class="subtitle" data-i18n="ui.sources_subtitle"></p>
       <div class="toolbar">
-        <button id="add-source" disabled>＋ Добавить папку</button>
-        <label class="age-field">Файлы старше <input type="number" id="min-age" min="0" max="1440" required> мин</label>
-        <button class="primary" id="save-folders" disabled>Сохранить правила</button>
+        <button id="add-source" data-i18n="ui.add_source" disabled></button>
+        <label class="age-field"><span data-i18n="ui.min_age_prefix"></span> <input type="number" id="min-age" min="0" max="1440" required> <span data-i18n="ui.min_age_suffix"></span></label>
+        <label class="age-field"><span data-i18n="ui.language_label"></span>
+          <select id="language-select"><option value="en">English</option><option value="ru">Русский</option></select>
+        </label>
+        <button class="primary" id="save-folders" data-i18n="ui.save_folders" disabled></button>
       </div>
       <div id="inboxes"></div>
       <article class="card" id="l2-card" hidden>
         <div class="card-top">
           <div>
-            <h2>Обученные профили</h2>
-            <p class="small">Примеры добавляются через «Переместить + запомнить» в разделе «На проверку». Автоматизация включается только при подтверждённой точности ≥ 98%.</p>
+            <h2 data-i18n="ui.l2_title"></h2>
+            <p class="small" data-i18n="ui.l2_desc"></p>
           </div>
-          <span class="pill" id="l2-summary-pill">0 профилей</span>
+          <span class="pill" id="l2-summary-pill"></span>
         </div>
         <div id="l2-profiles-list" class="ops-list"></div>
       </article>
     </section>
     <section id="review" hidden>
-      <h1>На проверку</h1>
-      <p class="subtitle">Подтвердите текущее место файла, верните его назад или отправьте в Корзину Windows.</p>
+      <h1 data-i18n="ui.review_title"></h1>
+      <p class="subtitle" data-i18n="ui.review_subtitle"></p>
       <div id="review-folders"></div>
     </section>
     <section id="history" hidden>
       <div class="heading-row">
-        <h1>История</h1>
+        <h1 data-i18n="ui.history_title"></h1>
         <div class="actions">
-          <input type="search" id="history-search" placeholder="Поиск по истории…" aria-label="Поиск по истории">
-          <button id="refresh-history">Обновить</button>
+          <input type="search" id="history-search" data-i18n-placeholder="ui.history_search_placeholder" data-i18n-aria-label="ui.history_search_aria">
+          <button id="refresh-history" data-i18n="ui.refresh"></button>
         </div>
       </div>
-      <p class="subtitle">Ручные и ежедневные запуски. Перемещённые файлы можно вернуть на прежнее место, если оно свободно.</p>
+      <p class="subtitle" data-i18n="ui.history_subtitle"></p>
       <div id="recovery-conflicts"></div>
       <div id="history-items"></div>
+    </section>
+    <section id="help" hidden>
+      <h1 data-i18n="ui.help_title"></h1>
+      <p class="subtitle" data-i18n="ui.help_subtitle"></p>
+      <ol class="help-steps">
+        <li class="card help-step"><span class="step-num">1</span><div><h2 data-i18n="ui.help_step1_title"></h2><p data-i18n="ui.help_step1_text"></p></div></li>
+        <li class="card help-step"><span class="step-num">2</span><div><h2 data-i18n="ui.help_step2_title"></h2><p data-i18n="ui.help_step2_text"></p></div></li>
+        <li class="card help-step"><span class="step-num">3</span><div><h2 data-i18n="ui.help_step3_title"></h2><p data-i18n="ui.help_step3_text"></p></div></li>
+        <li class="card help-step"><span class="step-num">4</span><div><h2 data-i18n="ui.help_step4_title"></h2><p data-i18n="ui.help_step4_text"></p></div></li>
+      </ol>
     </section>
   </main>
   <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
@@ -141,8 +155,8 @@
       <h2 id="confirm-title"></h2>
       <p id="confirm-message"></p>
       <div class="actions">
-        <button value="cancel" autofocus>Отмена</button>
-        <button value="yes" class="primary" id="confirm-action">Продолжить</button>
+        <button value="cancel" autofocus data-i18n="ui.dialog_cancel"></button>
+        <button value="yes" class="primary" id="confirm-action" data-i18n="ui.dialog_continue"></button>
       </div>
     </form>
   </dialog>

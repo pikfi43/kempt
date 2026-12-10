@@ -9,6 +9,7 @@ from uuid import UUID
 import click
 
 from kempt.core.config.loader import get_default_config_dir, get_default_data_dir
+from kempt.core.i18n import t, use_configured_language
 from kempt.core.personal import CONFIG_FILE, PERSONAL_JOB, load_personal
 from kempt.core.runner import ExitCode, KemptRunner, RunEvent
 from kempt.platform.notifications import notify_run_completed
@@ -19,27 +20,30 @@ def format_event_text(event: RunEvent) -> str | None:
     data = event.data or {}
     kind = event.type
     if kind == "run_started":
-        mode = "проверка без перемещений" if data.get("mode") == "dry-run" else "уборка"
-        return f"Запуск {data.get('run_id', '')}: {mode}"
+        mode = t("run.mode_dry") if data.get("mode") == "dry-run" else t("run.mode_auto")
+        return t("run.started", run_id=data.get("run_id", ""), mode=mode)
     if kind == "decision":
         return f"  {data.get('file')} -> {data.get('destination')}  ({data.get('reason', '')})"
     if kind == "tx_state":
         if data.get("state") == "FAILED":
-            return f"  Ошибка: {data.get('src', '')} — {data.get('error', '')}"
+            return t("run.tx_failed", src=data.get("src", ""), error=data.get("error", ""))
         return None
     if kind == "dry_run_summary":
         return None
     if kind == "run_finished":
-        return (
-            f"Готово: перемещено {data.get('moves', 0)}, на проверку {data.get('to_review', 0)}, "
-            f"пропущено {data.get('skipped', 0)}, ошибок {data.get('errors', 0)}, "
-            f"отложено {data.get('deferred', 0)}."
+        return t(
+            "run.finished",
+            moves=data.get("moves", 0),
+            to_review=data.get("to_review", 0),
+            skipped=data.get("skipped", 0),
+            errors=data.get("errors", 0),
+            deferred=data.get("deferred", 0),
         )
     if kind in ("warning", "error", "run_skipped"):
-        label = {"warning": "Предупреждение", "error": "Ошибка", "run_skipped": "Пропущено"}[kind]
+        label = t({"warning": "run.label_warning", "error": "run.label_error", "run_skipped": "run.label_skipped"}[kind])
         return f"{label}: {data.get('message') or data.get('reason', '')}"
     if kind == "crash_recovery":
-        return f"Восстановлено прерванных операций: {data.get('count', 0)}"
+        return t("run.recovered", count=data.get("count", 0))
     return None
 
 
@@ -87,13 +91,15 @@ def run_cmd(
     dt_dir = data_dir or get_default_data_dir()
 
     if not (cfg_dir / CONFIG_FILE).exists():
-        click.echo(f"Настройки не найдены: {cfg_dir / CONFIG_FILE}. Откройте Kempt и выберите папки.", err=True)
+        click.echo(t("run.config_missing", path=cfg_dir / CONFIG_FILE), err=True)
         sys.exit(ExitCode.ERROR)
     try:
         personal = load_personal(cfg_dir)
     except Exception as e:
-        click.echo(f"Ошибка в настройках: {e}", err=True)
+        click.echo(t("run.config_invalid", error=e), err=True)
         sys.exit(ExitCode.ERROR)
+
+    use_configured_language(personal.language)
 
     if scheduled:
         if not personal.enabled:

@@ -281,7 +281,7 @@ class Win32Platform:
         shutil.copy2(src, dst)
 
     def delete_file(self, path: Path) -> None:
-        """Deletes a file. Strictly permitted ONLY for confirmed quarantine purges in kempt.core.tx.purge (Invariant I1)."""
+        """Deletes a file. Permitted ONLY for confirmed quarantine purges in kempt.core.tx.purge (Invariant I1)."""
         try:
             path.unlink()
         except FileNotFoundError as e:

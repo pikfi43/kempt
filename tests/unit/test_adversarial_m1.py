@@ -1,8 +1,8 @@
-"""Adversarial Stress Test Suite for Milestone M1 (Phase Ф0: Architectural Skeleton).
+"""Stress tests for the platform layer and config IO.
 
 Covers:
 1. Platform atomic move & named mutex concurrency / locking
-2. ConfigIO atomic write resilience, corrupt TOML recovery, rolling 20-version rotation, rollback integrity
+2. ConfigIO atomic write, corrupt TOML recovery, 20-version rotation, rollback
 3. ConfigLinter pathological inputs (Win32 device names, >260 chars paths, path traversal, multi-node loops)
 4. UI accent color HSV spectrum validation
 """

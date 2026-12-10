@@ -59,7 +59,7 @@ class DiagnosticReport:
 
 
 class DoctorSuite:
-    """Orchestrates comprehensive environment diagnostics for Kempt."""
+    """Orchestrates environment diagnostics for Kempt."""
 
     def __init__(self, platform_inst: Platform | None = None) -> None:
         if platform_inst is not None:

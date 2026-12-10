@@ -217,9 +217,9 @@ class Platform(Protocol):
         ...
 
     def delete_file(self, path: Path) -> None:
-        """Deletes a file. Strictly permitted ONLY for confirmed quarantine purges in kempt.core.tx.purge (Invariant I1).
+        """Deletes a file. Permitted ONLY for confirmed quarantine purges in kempt.core.tx.purge (Invariant I1).
 
-        All file deletions across Kempt are strictly confined to confirmed quarantine
+        All file deletions across Kempt are confined to confirmed quarantine
         purges within kempt.core.tx.purge. PurgeManager.purge_file / purge_quarantine.
 
         Raises:

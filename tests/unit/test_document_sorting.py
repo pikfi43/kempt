@@ -1,4 +1,4 @@
-"""Unit tests for Stage 3 smart sorting: Office body XML, cp1251, Zone.Identifier, and persistent L2."""
+"""Unit tests for document sorting: Office body XML, cp1251, Zone.Identifier, and persistent L2."""
 
 from __future__ import annotations
 
@@ -171,7 +171,7 @@ def test_l2_persistence_and_personal_plan_integration(tmp_path: Path) -> None:
     )
     assert len(plan.planned_moves) == 1
     assert plan.planned_moves[0].dst.parent == target_dir
-    assert "Обученный профиль" in plan.planned_moves[0].explanation
+    assert "Trained profile" in plan.planned_moves[0].explanation
 
 
 def test_office_xml_with_entity_expansion_is_ignored(tmp_path: Path) -> None:
@@ -190,3 +190,23 @@ def test_office_xml_with_entity_expansion_is_ignored(tmp_path: Path) -> None:
         zf.writestr("docProps/core.xml", bomb.replace("w:document", "cp:coreProperties"))
     meta = extract_office_metadata(path)
     assert meta is None or not meta.text_preview
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Bill Gates interview.txt", "payment-gateway-api.txt", "mission statement.txt", "Assignment operators in C.txt", "how to cook.txt"],
+)
+def test_generic_english_words_do_not_pick_a_topic(name: str) -> None:
+    from kempt.core.document_sort import matching_topics
+
+    assert not matching_topics(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "topic"),
+    [("invoice-2026-04.pdf", "finance"), ("bank statement march.pdf", "finance"), ("payment receipt.pdf", "finance")],
+)
+def test_specific_finance_words_still_match(name: str, topic: str) -> None:
+    from kempt.core.document_sort import matching_topics
+
+    assert matching_topics(name) == {topic}

@@ -10,34 +10,51 @@ from typing import Literal, TypeAlias
 from charset_normalizer import from_bytes
 
 from kempt.core.document_meta import extract_document_metadata
+from kempt.core.i18n import t
 
 DocumentTopic: TypeAlias = Literal["reports", "projects", "contracts", "finance", "study", "guides"]
-DOCUMENT_FOLDERS: dict[DocumentTopic, str] = {
-    "reports": "Отчёты",
-    "projects": "Проекты",
-    "contracts": "Договоры",
-    "finance": "Счета и чеки",
-    "study": "Учёба",
-    "guides": "Инструкции",
+DOCUMENT_TOPICS: tuple[DocumentTopic, ...] = (
+    "reports",
+    "projects",
+    "contracts",
+    "finance",
+    "study",
+    "guides",
+)
+# Existing folder names (English and Russian) that already count as a topic folder.
+DOCUMENT_FOLDER_ALIASES: dict[DocumentTopic, tuple[str, ...]] = {
+    "reports": ("Reports", "Отчёты"),
+    "projects": ("Projects", "Проекты"),
+    "contracts": ("Contracts", "Договоры"),
+    "finance": ("Invoices and Receipts", "Счета и чеки"),
+    "study": ("Study", "Учёба"),
+    "guides": ("Guides", "Инструкции"),
 }
+
+
+def default_document_folders() -> dict[DocumentTopic, str]:
+    """Default topic folder names in the active language."""
+    return {topic: t(f"folder.{topic}") for topic in DOCUMENT_TOPICS}
+
+
 TOPIC_PATTERNS: dict[DocumentTopic, re.Pattern[str]] = {
     "reports": re.compile(
-        r"\b(?:отч[её]т(?:ы|а|у|ом|е|ов|ность)?|reports?|протокол\s+аудита|анализ\s+производительности|performance\s+analysis|сводка|summary\s+report)\b"
+        r"\b(?:отч[её]т(?:ы|а|у|ом|е|ов|ность)?|reports?|reporting|status\s+report|annual\s+report|audit\s+report|протокол\s+аудита|анализ\s+производительности|performance\s+analysis|сводка|summary\s+report)\b"
     ),
     "projects": re.compile(
-        r"\b(?:проект(?:ы|а|у|ом|е|ов)?(?!\s+(?:договора|соглашения))|project(?:s)?|roadmap|дорожная\s+карта|техническое\s+задание|тз|спецификация|specification|project\s+plan|архитектура)\b"
+        r"\b(?:проект(?:ы|а|у|ом|е|ов)?(?!\s+(?:договора|соглашения))|project(?:s)?|roadmap|project\s+proposal|дорожная\s+карта|техническое\s+задание|тз|спецификация|specification|project\s+plan|архитектура)\b"
     ),
     "contracts": re.compile(
-        r"\b(?:договор(?:а|ы|у|ом|е|ов)?|контракт(?:а|ы|у|ом|е)?|соглашени[еяю]|допсоглашени[еяю]|акт\s+выполненных\s+работ|contract|agreement|nda|оферта)\b"
+        r"\b(?:договор(?:а|ы|у|ом|е|ов)?|контракт(?:а|ы|у|ом|е)?|соглашени[еяю]|допсоглашени[еяю]|акт\s+выполненных\s+работ|contracts?|agreements?|nda|оферта)\b"
     ),
     "finance": re.compile(
-        r"\b(?:чек(?:и|а|у|ов)?(?!\s+лист)|квитанци[яию]|сч[её]т\s+фактура|сч[её]т\s+на\s+оплату|сч[её]т|кассовый\s+чек|плат[её]жн\w+|накладн\w+|invoice|receipt|billing|statement)\b"
+        r"\b(?:чек(?:и|а|у|ов)?(?!\s+лист)|квитанци[яию]|сч[её]т\s+фактура|сч[её]т\s+на\s+оплату|сч[её]т|кассовый\s+чек|плат[её]жн\w+|накладн\w+|invoices?|receipts?|billing|bank\s+statements?|payment\s+(?:receipts?|confirmation))\b"
     ),
     "study": re.compile(
-        r"\b(?:лекци[яию]|конспект(?:ы|а)?|дипломн\w+\s+работ\w+|курсов\w+|лабораторн\w+\s+работ\w+|реферат|семинар|билеты\s+к\s+экзамену|syllabus|lecture|coursework|homework)\b"
+        r"\b(?:лекци[яию]|конспект(?:ы|а)?|дипломн\w+\s+работ\w+|курсов\w+|лабораторн\w+\s+работ\w+|реферат|семинар|билеты\s+к\s+экзамену|syllabus|lectures?|lecture\s+notes|coursework|homework|thesis|dissertation)\b"
     ),
     "guides": re.compile(
-        r"\b(?:инструкци[яию]|руководств[оау]|памятк[аиу]|чек\s+лист|учебное\s+пособие|справочник|handbook|user\s+guide|manual|tutorial|checklist|guide|readme)\b"
+        r"\b(?:инструкци[яию]|руководств[оау]|памятк[аиу]|чек\s+лист|учебное\s+пособие|справочник|handbook|user\s+guide|manuals?|tutorials?|checklists?|guides?|readme)\b"
     ),
 }
 

@@ -267,7 +267,7 @@ def test_cross_volume_verification_failure_cleans_staging(monkeypatch: pytest.Mo
 
 @pytest.mark.unit
 def test_stream_copy_with_hash_hashes_source_content(tmp_path: Path) -> None:
-    """Item 1 Regression: _stream_copy_with_hash hashes source bytes during streaming write."""
+    """Regression: _stream_copy_with_hash hashes source bytes during streaming write."""
     src = tmp_path / "source_stream.bin"
     dst = tmp_path / "dst_stream.bin"
 
@@ -287,7 +287,7 @@ def test_stream_copy_with_hash_hashes_source_content(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_cross_volume_staging_no_collision_for_identical_filenames() -> None:
-    """Item 3 Regression: Two operations moving identically-named files in same run use unique op_id staging."""
+    """Regression: Two operations moving identically-named files in same run use unique op_id staging."""
     platform = FakePlatform()
     content1 = b"Data from DirA"
     content2 = b"Data from DirB"

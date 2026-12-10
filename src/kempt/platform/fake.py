@@ -177,7 +177,6 @@ class FakePlatform:
         if dst_key in self.nodes:
             raise AlreadyExistsError(f"Destination exists: {dst}", path=dst)
 
-        # Volume boundary check
         src_vol = self.get_volume_serial(src)
         dst_vol = self.get_volume_serial(dst)
         if src_vol != dst_vol:
@@ -218,7 +217,7 @@ class FakePlatform:
         self.nodes[dst_key] = new_node
 
     def delete_file(self, path: Path) -> None:
-        """Deletes a file. Strictly permitted ONLY for confirmed quarantine purges in kempt.core.tx.purge (Invariant I1)."""
+        """Deletes a file. Permitted ONLY for confirmed quarantine purges in kempt.core.tx.purge (Invariant I1)."""
         k = self._normalize_key(path)
         if k not in self.nodes:
             raise PlatformFileNotFoundError(f"File not found: {path}", path=path)

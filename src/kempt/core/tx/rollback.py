@@ -1,4 +1,4 @@
-"""Multi-Level Transactional Rollback Subsystem (Spec §8.4/§8.5, Invariants I2, I5).
+"""Multi-level transactional rollback (Invariants I2, I5).
 
 Reverts committed file moves in strict reverse chronological order (LIFO).
 """
@@ -15,6 +15,7 @@ from typing import Any
 
 from kempt.core.db.connection import JournalConnection
 from kempt.core.db.repository import JournalRepository
+from kempt.core.i18n import t
 from kempt.core.models.records import (
     OperationRecord,
     OpState,
@@ -83,7 +84,7 @@ class RollbackManager:
             self.conn = getattr(repository, "conn", None)
 
         self.platform = platform_inst or get_platform()
-        # Invariant I1: All deletions strictly confined through PurgeManager
+        # Invariant I1: All deletions confined through PurgeManager
         self.purge_manager = PurgeManager(platform_inst=self.platform)
 
     def rollback(
@@ -100,7 +101,6 @@ class RollbackManager:
         reverted = 0
         skipped = 0
 
-        # Log rollback run and transaction in journal
         rb_run_id = f"rb_run_{uuid.uuid4().hex[:12]}"
         rb_tx_id = f"rb_tx_{uuid.uuid4().hex[:12]}"
         with contextlib.suppress(Exception):
@@ -119,7 +119,6 @@ class RollbackManager:
                 )
             )
 
-        # Process in strict LIFO order
         for op in ops:
             # One locked or vanished file must not stop the rest of the rollback.
             try:
@@ -212,7 +211,6 @@ class RollbackManager:
         expected_hash = op.hash_blake3
         is_cross = op.is_cross_volume
 
-        # 1. Inspect current state at dst
         if not self._path_exists(dst):
             return OperationRollbackResult(
                 op_id=op_id,
@@ -231,7 +229,7 @@ class RollbackManager:
                         continue
                     info = path.lstat()
                     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                        raise OSError(f"Путь является ссылкой: {path}")
+                        raise OSError(t("tx.path_is_link", path=path))
             except OSError as exc:
                 return OperationRollbackResult(
                     op_id=op_id, original_src=src, original_dst=dst, restored_to=dst,
@@ -272,7 +270,6 @@ class RollbackManager:
         if not hasattr(self.platform, "nodes"):
             target_restore_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Record journal rollback operation if transaction provided
         rb_op: OperationRecord | None = None
         if rb_tx_id and rb_run_id:
             rb_op = OperationRecord(
@@ -288,7 +285,6 @@ class RollbackManager:
             with contextlib.suppress(Exception):
                 self.repo.create_operation(rb_op)
 
-        # 4. Perform Reversal Move
         try:
             quarantine_path = src.parent / ".kempt_quarantine" / op.run_id / f"{op.op_id}_{src.name}"
             if is_cross and self._path_exists(quarantine_path) and not is_modified:
@@ -304,7 +300,6 @@ class RollbackManager:
                 with contextlib.suppress(Exception):
                     self.purge_manager.purge_file(dst, confirmed=True)
             else:
-                # Move file back from dst to target_restore_path
                 if self.platform.is_same_volume(dst, target_restore_path):
                     self.platform.move_file_atomic(dst, target_restore_path)
                 else:
@@ -318,7 +313,7 @@ class RollbackManager:
                 with contextlib.suppress(Exception):
                     self.repo.update_operation_state(rb_op.op_id, OpState.COMMITTED)
 
-            # 6. Spec §8.5: Clean up created destination directory only if empty and non-recursively
+            # 6. Clean up created destination directory only if empty and non-recursively
             with contextlib.suppress(Exception):
                 self.purge_manager.purge_empty_directory(dst.parent, confirmed=True)
 

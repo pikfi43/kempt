@@ -1,8 +1,10 @@
-"""Windows Toast notification helper (strictly offline, optional best-effort)."""
+"""Windows Toast notification helper (offline, best-effort)."""
 
 from __future__ import annotations
 
 import sys
+
+from kempt.core.i18n import t
 
 
 def notify_run_completed(moved: int, to_review: int, errors: int = 0) -> bool:
@@ -16,15 +18,15 @@ def notify_run_completed(moved: int, to_review: int, errors: int = 0) -> bool:
 
         parts: list[str] = []
         if moved:
-            parts.append(f"Разложено файлов: {moved}")
+            parts.append(t("notify.moved", count=moved))
         if to_review:
-            parts.append(f"На проверку: {to_review}")
+            parts.append(t("notify.to_review", count=to_review))
         if errors:
-            parts.append(f"Ошибок: {errors}")
+            parts.append(t("notify.errors", count=errors))
 
         toast = Notification(
             app_id="Kempt",
-            title="Kempt — уборка завершена" if not errors else "Kempt — уборка завершена с ошибками",
+            title=t("notify.title_errors") if errors else t("notify.title_ok"),
             msg=" · ".join(parts),
         )
         toast.show()

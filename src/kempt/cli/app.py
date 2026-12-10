@@ -13,6 +13,17 @@ from kempt.cli.commands.harden import harden_cmd
 from kempt.cli.commands.review import review_group
 from kempt.cli.commands.rollback import rollback_cmd
 from kempt.cli.commands.run import run_cmd
+from kempt.core.config.loader import get_default_config_dir
+from kempt.core.i18n import LANGUAGES, set_language, use_configured_language
+from kempt.core.personal import load_personal
+
+
+def configured_language() -> str | None:
+    """Language from the default personal.toml, if it can be read."""
+    try:
+        return load_personal(get_default_config_dir()).language
+    except (OSError, ValueError):
+        return None
 
 
 @click.group(
@@ -20,8 +31,18 @@ from kempt.cli.commands.run import run_cmd
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 @click.version_option(version=kempt.__version__, prog_name="kempt")
-def cli() -> None:
+@click.option(
+    "--lang",
+    type=click.Choice(LANGUAGES),
+    default=None,
+    help="Interface language (default: the language in personal.toml, otherwise en).",
+)
+def cli(lang: str | None) -> None:
     """Kempt — sorts files in chosen Windows folders, with a journal and rollback."""
+    if lang:
+        set_language(lang)
+    else:
+        use_configured_language(configured_language())
 
 
 # Register command groups and commands

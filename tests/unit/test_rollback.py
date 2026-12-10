@@ -352,7 +352,7 @@ def test_rollback_file_and_since_scopes(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_rollback_cross_volume_user_modified_relocate_preserves_edits(tmp_path: Path) -> None:
-    """Item 2 Regression: Cross-volume rollback with user modifications and relocate_modified=True preserves user edits."""
+    """Regression: Cross-volume rollback with user modifications and relocate_modified=True preserves user edits."""
     platform = FakePlatform()
     orig_content = b"Original Data Snapshot"
     user_edits = b"User External Modifications - MUST NOT BE DESTROYED"
@@ -409,7 +409,7 @@ def test_rollback_cross_volume_user_modified_relocate_preserves_edits(tmp_path: 
 
 @pytest.mark.unit
 def test_rollback_empty_directory_cleanup_spec_8_5(tmp_path: Path) -> None:
-    """Item 6 Regression: Spec §8.5 empty created directories removed non-recursively on rollback."""
+    """Regression: empty created directories removed non-recursively on rollback."""
     # Test on real filesystem
     target_dir = tmp_path / "created_dir"
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -455,7 +455,7 @@ def test_rollback_empty_directory_cleanup_spec_8_5(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_rollback_windows_case_insensitive_lookup(tmp_path: Path) -> None:
-    """Item 4 Regression: Rollback by file matches path regardless of Windows casing (COLLATE NOCASE)."""
+    """Regression: Rollback by file matches path regardless of Windows casing (COLLATE NOCASE)."""
     db = tmp_path / "journal.db"
     conn = open_journal(db_path=db, auto_migrate=True)
     try:
@@ -495,7 +495,7 @@ def test_rollback_windows_case_insensitive_lookup(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_rollback_collision_error_hierarchy() -> None:
-    """Item 2 & 5 Regression: RollbackCollisionError inherits from TransactionError."""
+    """Regression: RollbackCollisionError inherits from TransactionError."""
     assert issubclass(RollbackCollisionError, TransactionError)
     err = RollbackCollisionError("Collision occurred during rollback")
     assert isinstance(err, TransactionError)

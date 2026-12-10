@@ -1,4 +1,4 @@
-"""Adversarial stress harness for Milestone M2 (Phase Ф1: Transactional Core).
+"""Fault-injection and invariant tests for the transaction engine.
 
 Covers:
 1. Boundary fault injection B0-B6 (cross-volume and intra-volume) on real OS disk and mock platform.
@@ -305,10 +305,10 @@ def test_adversarial_destination_exists_rejected_without_overwriting(tmp_path: P
             run_id=run.run_id,
         )
 
-    # Verify destination is 100% unaltered
+    # Verify destination is unaltered
     assert platform.nodes["c:\\dst\\target.doc"].content == dst_content
     assert platform.nodes["c:\\dst\\target.doc"].mtime_ns == orig_mtime
-    # Verify source is 100% intact
+    # Verify source is intact
     assert platform.nodes["c:\\src\\target.doc"].content == src_content
 
     # Cross-volume move attempt to existing destination
@@ -499,7 +499,7 @@ def test_adversarial_rollback_lifo_chain_reversal(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_adversarial_ast_no_unauthorized_deletion_calls() -> None:
-    """Strict AST check: verifies that platform.delete_file calls are strictly confined to purge.py."""
+    """AST check: platform.delete_file calls must stay inside purge.py."""
     repo_root = Path(__file__).resolve().parent.parent.parent
     src_dir = repo_root / "src"
 

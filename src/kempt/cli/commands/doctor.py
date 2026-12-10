@@ -47,7 +47,6 @@ def execute_doctor(
         click.echo(json.dumps(data, indent=2))
         return report.exit_code
 
-    # Rich formatted output
     table = Table(title="Kempt Environment Diagnostics", show_lines=True, header_style="bold")
     table.add_column("Status", width=8, justify="center")
     table.add_column("Category", width=14)
@@ -108,6 +107,6 @@ def execute_doctor(
     help="AppData directory override.",
 )
 def doctor_cmd(json_output: bool, app_data: Path | None) -> None:
-    """Run comprehensive system diagnostics, checking Win32 APIs, NTFS, and databases."""
+    """Run system diagnostics, checking Win32 APIs, NTFS, and databases."""
     code = execute_doctor(json_output=json_output, app_data=app_data)
     sys.exit(code)

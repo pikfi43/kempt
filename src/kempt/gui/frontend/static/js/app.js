@@ -1,8 +1,31 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const state = { bridge: null, data: null, inboxes: [], view: "home", action: null, summary: null, pending: false };
-const number = new Intl.NumberFormat("ru");
+const state = { bridge: null, data: null, inboxes: [], view: "home", action: null, summary: null, pending: false, language: "en", strings: {} };
+let number = new Intl.NumberFormat("en");
+
+// Translate a key from the catalog loaded from the bridge; {name} placeholders are filled from vars.
+function t(key, vars) {
+  const text = state.strings[key] ?? key;
+  return vars ? text.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? String(vars[name]) : match)) : text;
+}
+
+// Static markup carries data-i18n (textContent), data-i18n-aria-label and data-i18n-title.
+function applyI18n(root = document) {
+  document.documentElement.lang = state.language;
+  for (const element of root.querySelectorAll("[data-i18n]")) element.textContent = t(element.dataset.i18n);
+  for (const element of root.querySelectorAll("[data-i18n-aria-label]")) element.setAttribute("aria-label", t(element.dataset.i18nAriaLabel));
+  for (const element of root.querySelectorAll("[data-i18n-title]")) element.title = t(element.dataset.i18nTitle);
+  for (const element of root.querySelectorAll("[data-i18n-placeholder]")) element.placeholder = t(element.dataset.i18nPlaceholder);
+}
+
+async function loadI18n() {
+  const result = await call("i18n_catalog");
+  state.language = result.language;
+  state.strings = result.strings;
+  number = new Intl.NumberFormat(state.language);
+  applyI18n();
+}
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -23,7 +46,7 @@ function call(method, ...args) {
     state.bridge[method](...args, (response) => {
       try {
         const result = typeof response === "string" && method !== "pick_folder" ? JSON.parse(response) : response;
-        if (result?.ok === false) throw new Error(result.message || "Операция не выполнена.");
+        if (result?.ok === false) throw new Error(result.message || t("ui.error_operation_failed"));
         resolve(result);
       } catch (error) {
         reject(error);
@@ -33,14 +56,15 @@ function call(method, ...args) {
 }
 
 function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 1024) return (bytes || 0) + " Б";
-  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " КБ";
-  return (bytes / (1024 * 1024)).toFixed(1).replace(".", ",") + " МБ";
+  if (!Number.isFinite(bytes) || bytes < 1024) return (bytes || 0) + " " + t("ui.unit_b");
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " " + t("ui.unit_kb");
+  const megabytes = new Intl.NumberFormat(state.language, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(bytes / (1024 * 1024));
+  return megabytes + " " + t("ui.unit_mb");
 }
 
 function fileExt(name) {
   const idx = name.lastIndexOf(".");
-  return idx > 0 ? name.slice(idx).toUpperCase() : "ФАЙЛ";
+  return idx > 0 ? name.slice(idx).toUpperCase() : t("ui.ext_file");
 }
 
 function shortTarget(fullPath) {
@@ -94,7 +118,7 @@ function updateControls() {
   const blocked = !state.data || state.action !== null || state.pending;
   const canRun = state.data?.settings.inboxes.some((item) => item.enabled && Object.values(item.routes).some(Boolean));
   for (const id of ["preview", "cleanup"]) $(id).disabled = blocked || !canRun || state.data?.paused;
-  for (const id of ["add-source", "save-folders", "save-schedule", "auto-enabled"]) $(id).disabled = blocked;
+  for (const id of ["add-source", "save-folders", "save-schedule", "auto-enabled", "language-select"]) $(id).disabled = blocked;
   $("toggle-pause").disabled = !state.data || state.pending;
   $("windows-startup").disabled = !state.data || state.pending;
   for (const control of document.querySelectorAll("[data-review-action]")) {
@@ -105,26 +129,26 @@ function updateControls() {
 function renderStatus() {
   const { settings, task, paused } = state.data;
   const running = settings.enabled && task.matches_config && !paused;
-  $("schedule-state").textContent = paused ? "На паузе" : running ? "Включено" : settings.enabled ? "Нужно сохранить" : "Выключено";
+  $("schedule-state").textContent = paused ? t("ui.schedule_paused") : running ? t("ui.schedule_on") : settings.enabled ? t("ui.schedule_needs_save") : t("ui.schedule_off");
   $("schedule-state").classList.toggle("active", running);
   const next = task.next_run ? new Date(task.next_run) : null;
   $("next-run").textContent = running
-    ? next && Number.isFinite(next.getTime()) ? "Следующий запуск " + next.toLocaleString("ru") : "Каждый день в " + settings.at
-    : settings.enabled && !paused ? "Расписание в Windows отличается от настроек. Сохраните его заново." : "";
+    ? next && Number.isFinite(next.getTime()) ? t("ui.next_run", { time: next.toLocaleString(state.language) }) : t("ui.next_run_daily", { time: settings.at })
+    : settings.enabled && !paused ? t("ui.schedule_mismatch") : "";
   $("active-sources").textContent = settings.inboxes.filter((item) => item.enabled)
-    .map((item) => item.name).join(" · ") || "Выберите папки в разделе «Папки и правила».";
+    .map((item) => item.name).join(" · ") || t("ui.no_active_sources");
   const last = state.data.last_auto_run || state.data.last_run;
   if (last) {
     const time = new Date(last.started_at);
-    const label = last.mode === "auto" ? "Последняя уборка" : "Последняя проверка";
-    const status = { completed: "завершена", aborted: "ошибка", running: "в процессе", recovered: "восстановлена" };
+    const label = last.mode === "auto" ? t("ui.last_cleanup") : t("ui.last_check");
+    const status = { completed: t("ui.last_status_completed"), aborted: t("ui.last_status_aborted"), running: t("ui.last_status_running"), recovered: t("ui.last_status_recovered") };
     $("last-run").textContent = label + " · " + (status[last.status] || last.status) +
-      (Number.isFinite(time.getTime()) ? " · " + time.toLocaleString("ru") : "");
+      (Number.isFinite(time.getTime()) ? " · " + time.toLocaleString(state.language) : "");
   } else {
-    $("last-run").textContent = "Запусков пока нет.";
+    $("last-run").textContent = t("ui.no_runs");
   }
   const reviewTab = document.querySelector('[data-view="review"]');
-  reviewTab.setAttribute("aria-label", "На проверку, файлов " + state.data.review_count);
+  reviewTab.setAttribute("aria-label", t("ui.review_aria", { count: state.data.review_count }));
   const badge = $("review-badge");
   if (badge) {
     badge.textContent = number.format(state.data.review_count || 0);
@@ -133,16 +157,41 @@ function renderStatus() {
   if ($("kpi-moved")) $("kpi-moved").textContent = number.format(state.data.total_moved || 0);
   if ($("kpi-review")) $("kpi-review").textContent = number.format(state.data.review_count || 0);
   if ($("kpi-l2")) $("kpi-l2").textContent = number.format(state.data.l2_profiles || 0);
-  if ($("kpi-guard")) $("kpi-guard").textContent = paused ? "Пауза" : state.data.recovery_conflicts ? "Конфликт" : "Активна";
+  if ($("kpi-guard")) $("kpi-guard").textContent = paused ? t("ui.guard_paused") : state.data.recovery_conflicts ? t("ui.guard_conflict") : t("ui.guard_active");
   if ($("onboarding-card")) $("onboarding-card").hidden = Boolean(last);
   renderLearnedProfiles();
-  $("pause-label").textContent = paused ? "Возобновить Kempt" : "Остановить Kempt";
-  $("pause-description").textContent = paused ? "Ручная и ежедневная уборка на паузе." : "Ставит ручную и ежедневную уборку на паузу.";
+  $("pause-label").textContent = paused ? t("ui.pause_label_resume") : t("ui.pause_label_stop");
+  $("pause-description").textContent = paused ? t("ui.pause_desc_paused") : t("ui.pause_desc_stop");
   if (state.data.recovery_conflicts && !state.action) {
-    notify("Есть проблема восстановления. Откройте историю, чтобы проверить файлы.", true);
+    notify(t("ui.recovery_notice"), true);
   }
   $("windows-startup").checked = state.data.startup;
   updateControls();
+}
+
+async function changeLanguage() {
+  const select = $("language-select");
+  const previous = state.data.settings.language || state.language;
+  if (select.value === previous) return;
+  const settings = structuredClone(state.data.settings);
+  settings.language = select.value;
+  state.pending = true;
+  updateControls();
+  try {
+    state.data = await call("personal_save", JSON.stringify(settings));
+    await loadI18n();
+    select.value = state.data.settings.language || state.language;
+    fillSchedule();
+    renderInboxes();
+    renderStatus();
+    show(state.view);
+  } catch (error) {
+    select.value = previous;
+    throw error;
+  } finally {
+    state.pending = false;
+    updateControls();
+  }
 }
 
 async function togglePause() {
@@ -152,8 +201,8 @@ async function togglePause() {
     const result = await call("pause_set", !state.data.paused);
     state.data.paused = result.paused;
     notify(result.paused
-      ? "Kempt на паузе. Если файл уже перемещается, приложение завершит эту операцию."
-      : "Kempt возобновлён. Ручная уборка снова доступна.");
+      ? t("ui.toast_paused")
+      : t("ui.toast_resumed"));
     renderStatus();
   } finally {
     state.pending = false;
@@ -167,7 +216,7 @@ async function toggleStartup() {
   try {
     const result = await call("personal_startup", $("windows-startup").checked);
     state.data.startup = result.startup;
-    notify(result.startup ? "Kempt будет открываться при входе в Windows." : "Открытие окна при входе в Windows выключено.");
+    notify(result.startup ? t("ui.toast_startup_on") : t("ui.toast_startup_off"));
   } finally {
     state.pending = false;
     renderStatus();
@@ -191,7 +240,7 @@ function renderLearnedProfiles() {
   const profiles = state.data?.l2_profile_list || [];
   card.hidden = profiles.length === 0;
   if (!profiles.length) return;
-  $("l2-summary-pill").textContent = "Профилей: " + number.format(profiles.length);
+  $("l2-summary-pill").textContent = t("ui.profiles_pill", { count: number.format(profiles.length) });
   list.replaceChildren();
   for (const prof of profiles) {
     const row = node("div", undefined, "ops-row");
@@ -201,10 +250,10 @@ function renderLearnedProfiles() {
       node("p", prof.source_root, "small path"),
     );
     const metrics = node("span",
-      `Примеров: ${number.format(prof.samples)} · Проверок: ${number.format(prof.total_decisions)} · Точность Wilson: ${prof.wilson_pct}%`,
+      t("ui.profile_metrics", { samples: number.format(prof.samples), decisions: number.format(prof.total_decisions), pct: prof.wilson_pct }),
       "small",
     );
-    const pill = node("span", prof.is_demoted ? "Понижен" : prof.wilson_pct >= 98 ? "Авто" : "Обучается",
+    const pill = node("span", prof.is_demoted ? t("ui.profile_demoted") : prof.wilson_pct >= 98 ? t("ui.profile_auto") : t("ui.profile_learning"),
       prof.wilson_pct >= 98 && !prof.is_demoted ? "pill active" : "pill");
     row.append(info, metrics, pill);
     list.append(row);
@@ -214,7 +263,7 @@ function renderLearnedProfiles() {
 function renderInboxes() {
   const root = $("inboxes");
   root.replaceChildren();
-  if (!state.inboxes.length) root.append(node("p", "Добавьте папку, где скапливаются файлы.", "empty"));
+  if (!state.inboxes.length) root.append(node("p", t("ui.inbox_empty"), "empty"));
   for (const [index, item] of state.inboxes.entries()) {
     const card = node("article", undefined, "card");
     const header = node("div", undefined, "inbox-header");
@@ -226,15 +275,15 @@ function renderInboxes() {
     checkbox.type = "checkbox";
     checkbox.checked = item.enabled;
     checkbox.addEventListener("change", () => { item.enabled = checkbox.checked; });
-    enabled.append(checkbox, " Сортировать");
-    controls.append(enabled, button("Убрать из списка", () => {
+    enabled.append(checkbox, " " + t("ui.inbox_enabled"));
+    controls.append(enabled, button(t("ui.inbox_remove"), () => {
       state.inboxes.splice(index, 1);
       renderInboxes();
     }));
     header.append(title, controls);
     const details = node("details");
     details.open = index === 0;
-    details.append(node("summary", "Папки назначения и исключения"));
+    details.append(node("summary", t("ui.inbox_details")));
     const routes = node("div", undefined, "routes");
     const hints = Array.from(state.data.categories);
     for (const category of hints) {
@@ -242,7 +291,7 @@ function renderInboxes() {
       const label = node("label", category.label);
       const input = node("input");
       input.value = item.routes[category.id] || "";
-      input.placeholder = "Оставлять на месте";
+      input.placeholder = t("ui.route_placeholder");
       input.maxLength = 200;
       if (category.extensions.length) label.title = category.extensions.join(", ");
       input.addEventListener("input", () => { item.routes[category.id] = input.value.trim(); });
@@ -250,27 +299,27 @@ function renderInboxes() {
       wrapper.append(label);
       routes.append(wrapper);
     }
-    const exclude = node("label", "Исключить файлы по имени или маске", "exclude small");
+    const exclude = node("label", t("ui.exclude_label"), "exclude small");
     const patterns = node("input");
     patterns.value = item.exclude.join(", ");
-    patterns.placeholder = "Например, *.log, work-*";
+    patterns.placeholder = t("ui.exclude_placeholder");
     patterns.addEventListener("input", () => {
       item.exclude = patterns.value.split(",").map((value) => value.trim()).filter(Boolean);
     });
     exclude.append(patterns);
-    details.append(node("p", "Введите имя подпапки. Пустое поле оставляет эту категорию на месте.", "small"), routes);
+    details.append(node("p", t("ui.routes_hint"), "small"), routes);
     const hasDocFolders = Object.keys(item.document_folders || {}).length > 0;
     if (hasDocFolders) {
       const documentRules = node("div", undefined, "document-rules");
-      documentRules.append(node("h3", "Подпапки документов и проекты"));
-      documentRules.append(node("p", "Тема определяется по имени, заголовку и тексту документа (PDF, Word, Excel, TXT). Для проектов можно указать домены через «|».", "small"));
+      documentRules.append(node("h3", t("ui.docs_title")));
+      documentRules.append(node("p", t("ui.docs_desc"), "small"));
       const fields = node("div", undefined, "routes");
       for (const [topic, labelText] of Object.entries(state.data.document_topics)) {
         const wrapper = node("div", undefined, "route");
         const label = node("label", labelText);
         const input = node("input");
         input.value = item.document_folders[topic] || "";
-        input.placeholder = "Общая папка документов";
+        input.placeholder = t("ui.docs_placeholder");
         input.maxLength = 200;
         input.addEventListener("input", () => { item.document_folders[topic] = input.value.trim(); });
         label.append(input);
@@ -278,10 +327,10 @@ function renderInboxes() {
         fields.append(wrapper);
       }
       documentRules.append(fields);
-      const projectRules = node("label", "Проекты, ключевые слова и домены", "exclude small");
+      const projectRules = node("label", t("ui.projects_label"), "exclude small");
       const projectText = node("textarea");
       projectText.rows = 3;
-      projectText.placeholder = "ORION: orion, орион | orion.local\nУчёба: college, лекция";
+      projectText.placeholder = t("ui.projects_placeholder");
       projectText.value = (item.projects || []).map((project) => {
         const words = project.keywords.join(", ");
         const doms = (project.domains || []).length ? " | " + project.domains.join(", ") : "";
@@ -301,11 +350,11 @@ function renderInboxes() {
         });
       });
       projectRules.append(projectText);
-      documentRules.append(projectRules, node("p", "По одному проекту на строку. Поддерживается поиск по имени, тексту документа и сайту скачивания.", "small"));
+      documentRules.append(projectRules, node("p", t("ui.projects_hint"), "small"));
       details.append(documentRules);
     } else {
-      details.append(button("＋ Включить разбор документов и проектов", () => {
-        item.document_folders = structuredClone(state.data.document_topics);
+      details.append(button(t("ui.docs_enable"), () => {
+        item.document_folders = structuredClone(state.data.document_topic_suggestions?.[item.path] ?? state.data.document_topics);
         renderInboxes();
       }));
     }
@@ -320,14 +369,14 @@ async function addFolder() {
   if (!path) return;
   const inbox = await call("personal_add", path);
   if (state.inboxes.some((item) => item.path.toLowerCase() === inbox.path.toLowerCase())) {
-    throw new Error("Эта папка уже в списке.");
+    throw new Error(t("ui.folder_duplicate"));
   }
   state.inboxes.push(inbox);
   renderInboxes();
   const last = $("inboxes").lastElementChild;
   last.querySelector("details").open = true;
   last.scrollIntoView({ block: "nearest" });
-  notify("Папка добавлена в список. Сохраните правила, чтобы включить её в уборку.");
+  notify(t("ui.folder_added"));
 }
 
 async function save(kind) {
@@ -351,7 +400,7 @@ async function save(kind) {
   updateControls();
   try {
     state.data = await call("personal_save", JSON.stringify(settings));
-    notify(kind === "schedule" ? "Расписание сохранено." : "Правила сохранены.");
+    notify(kind === "schedule" ? t("ui.schedule_saved") : t("ui.rules_saved"));
     if (kind === "schedule") fillSchedule();
     renderStatus();
   } finally {
@@ -374,15 +423,15 @@ function confirmAction(title, message, actionLabel) {
 
 async function start(dryRun) {
   if (state.action) return;
-  if (!dryRun && !await confirmAction("Начать уборку?", "Kempt заново проверит папки и переместит файлы по сохранённым правилам. Результат появится в истории.", "Начать уборку")) return;
+  if (!dryRun && !await confirmAction(t("ui.confirm_cleanup_title"), t("ui.confirm_cleanup_message"), t("ui.cleanup"))) return;
   state.action = dryRun ? "preview" : "cleanup";
   state.summary = null;
   $("plan").replaceChildren();
   $("plan-container").hidden = true;
   $("run-warnings").replaceChildren();
-  $("run-title").textContent = dryRun ? "Проверка файлов" : "Уборка файлов";
-  $("run-state").textContent = "Выполняется";
-  $("run-summary").textContent = "Читаем выбранные папки…";
+  $("run-title").textContent = dryRun ? t("ui.run_title_preview") : t("ui.run_title_cleanup");
+  $("run-state").textContent = t("ui.run_state_running");
+  $("run-summary").textContent = t("ui.run_reading");
   $("run-panel").hidden = false;
   if ($("run-progress")) $("run-progress").hidden = false;
   if ($("cancel-run")) $("cancel-run").hidden = false;
@@ -392,7 +441,7 @@ async function start(dryRun) {
     await call("personal_run", dryRun);
   } catch (error) {
     state.action = null;
-    $("run-state").textContent = "Ошибка";
+    $("run-state").textContent = t("ui.run_state_error");
     $("run-summary").textContent = error.message;
     updateControls();
     throw error;
@@ -412,7 +461,7 @@ function onEvent(raw) {
     const dstCell = node("td", shortTarget(event.destination));
     dstCell.title = event.destination;
     const reasonCell = node("td");
-    reasonCell.append(node("span", event.reason || "По правилу сортировки", "reason-pill"));
+    reasonCell.append(node("span", event.reason || t("ui.reason_default"), "reason-pill"));
     row.append(fileCell, dstCell, reasonCell);
     $("plan").append(row);
     $("plan-container").hidden = false;
@@ -433,37 +482,37 @@ function onFinished(code) {
   if ($("cancel-run")) $("cancel-run").hidden = true;
   updateControls();
   if (action === "review") {
-    notify(state.reviewMessage || "Операция завершилась без ответа.", code !== 0);
+    notify(state.reviewMessage || t("ui.no_response"), code !== 0);
     refreshReview().catch(showError);
     call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
     return;
   }
   if (action === "recovery") {
-    notify(state.reviewMessage || "Операция завершилась без ответа.", code !== 0);
+    notify(state.reviewMessage || t("ui.no_response"), code !== 0);
     refreshHistory().catch(showError);
     call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
     return;
   }
   if (action === "rollback") {
-    notify(code === 0 ? "Файлы из запуска возвращены." : "Откат выполнен частично. Изменённые или недоступные файлы оставлены на месте.", code !== 0);
+    notify(code === 0 ? t("ui.rollback_ok") : t("ui.rollback_partial"), code !== 0);
     refreshHistory().catch(showError);
     return;
   }
   if (!action) return;
   const stats = state.summary;
-  $("run-state").textContent = stats?.paused ? "Остановлено" : code === 20 ? "Пропущено" : stats?.warnings ? "Есть предупреждения" : code === 0 || code === 10 ? "Готово" : "Есть ошибки";
+  $("run-state").textContent = stats?.paused ? t("ui.run_state_stopped") : code === 20 ? t("ui.run_state_skipped") : stats?.warnings ? t("ui.run_state_warnings") : code === 0 || code === 10 ? t("ui.run_state_done") : t("ui.run_state_errors");
   if (!stats) {
-    $("run-summary").textContent = code === 20 ? "Проверьте паузу и другие запуски Kempt." : "Операция завершилась без отчёта.";
+    $("run-summary").textContent = code === 20 ? t("ui.run_check_pause") : t("ui.run_no_report");
   } else {
     const counts = [
-      "Проверено " + number.format(stats.scanned),
-      (action === "preview" ? "К перемещению " : "Перемещено ") + number.format(stats.moves),
-      "На проверку " + number.format(stats.to_review),
-      "Оставлено " + number.format(stats.skipped),
+      t("ui.count_scanned", { n: number.format(stats.scanned) }),
+      t(action === "preview" ? "ui.count_to_move" : "ui.count_moved", { n: number.format(stats.moves) }),
+      t("ui.count_to_review", { n: number.format(stats.to_review) }),
+      t("ui.count_skipped", { n: number.format(stats.skipped) }),
     ];
-    if (stats.deferred) counts.push("Отложено " + number.format(stats.deferred));
-    if (stats.errors) counts.push("Ошибок " + number.format(stats.errors));
-    if (stats.warnings) counts.push("Предупреждений " + number.format(stats.warnings));
+    if (stats.deferred) counts.push(t("ui.count_deferred", { n: number.format(stats.deferred) }));
+    if (stats.errors) counts.push(t("ui.count_errors", { n: number.format(stats.errors) }));
+    if (stats.warnings) counts.push(t("ui.count_warnings", { n: number.format(stats.warnings) }));
     $("run-summary").textContent = counts.join(" · ");
   }
   if (action === "cleanup") $("plan-container").hidden = true;
@@ -474,14 +523,14 @@ async function refreshReview() {
   const items = await call("personal_review");
   const root = $("review-folders");
   root.replaceChildren();
-  if (!items.length) root.append(node("p", "Настройте папку «На проверку» в правилах источника.", "empty"));
+  if (!items.length) root.append(node("p", t("ui.review_empty"), "empty"));
   for (const item of items) {
     const card = node("article", undefined, "card review-card");
     const header = node("div", undefined, "card-top");
     const title = node("div");
     title.append(node("h2", item.label), node("p", item.path, "small path"),
-      node("p", item.error || "Файлов " + number.format(item.count), "small"));
-    const open = button("Открыть в Проводнике", () => call("personal_open_review", item.root).catch(showError));
+      node("p", item.error || t("ui.review_count", { count: number.format(item.count) }), "small"));
+    const open = button(t("ui.open_explorer"), () => call("personal_open_review", item.root).catch(showError));
     open.disabled = Boolean(item.error);
     header.append(title, open);
     card.append(header);
@@ -505,31 +554,31 @@ async function refreshReview() {
       );
       text.append(metaRow, node("p", file.reason, "small"));
       if (file.original) {
-        const origin = node("p", "Исходное место " + file.original, "small path");
+        const origin = node("p", t("ui.review_origin", { path: file.original }), "small path");
         text.append(origin);
       }
       const actions = node("div", undefined, "actions");
       const moveBox = node("div", undefined, "move-learn");
       const targetInput = node("input");
       targetInput.setAttribute("list", listId);
-      targetInput.placeholder = "Выберите или введите папку";
-      const moveBtn = button("Переместить + запомнить", () => {
+      targetInput.placeholder = t("ui.review_target_placeholder");
+      const moveBtn = button(t("ui.review_move_learn"), () => {
         const folder = targetInput.value.trim();
-        if (!folder) { notify("Укажите подпапку для перемещения.", true); return; }
+        if (!folder) { notify(t("ui.review_folder_required"), true); return; }
         reviewMoveLearn(item, file, folder).catch(showError);
       });
       moveBtn.dataset.reviewAction = "move";
       moveBox.append(targetInput, moveBtn);
       actions.append(moveBox);
       for (const [action, label, style] of [
-        ["confirm", "Подтвердить", "primary"],
-        ["return", "Вернуть назад", ""],
-        ["trash", "В Корзину", "danger"],
+        ["confirm", t("ui.review_confirm"), "primary"],
+        ["return", t("ui.review_return"), ""],
+        ["trash", t("ui.review_trash"), "danger"],
       ]) {
         const control = button(label, () => reviewAction(action, item, file).catch(showError), style);
         control.dataset.reviewAction = action;
         control.dataset.unavailable = String(action === "return" && !file.original);
-        if (control.dataset.unavailable === "true") control.title = "Исходный путь отсутствует в журнале.";
+        if (control.dataset.unavailable === "true") control.title = t("ui.review_return_unavailable");
         actions.append(control);
       }
       row.append(text, actions);
@@ -574,16 +623,16 @@ async function refreshHistory() {
   recovery.replaceChildren();
   for (const conflict of conflicts) {
     const card = node("article", undefined, "card recovery-card");
-    card.append(node("h2", "Требуется проверить файлы"));
-    card.append(node("p", "После прерванной операции Kempt не может определить состояние файлов. Уборка остановлена до твоей проверки.", "small"));
-    card.append(node("p", "Исходный путь: " + conflict.src_path, "small path"));
-    card.append(node("p", "Путь назначения: " + conflict.dst_path, "small path"));
-    if (conflict.staging_path) card.append(node("p", "Временный файл: " + conflict.staging_path, "small path"));
-    if (conflict.error_msg) card.append(node("p", "Ошибка: " + conflict.error_msg, "small path"));
-    card.append(node("p", "Состояние операции: " + conflict.state, "small"));
-    card.append(button("Я проверил файлы", async () => {
+    card.append(node("h2", t("ui.recovery_title")));
+    card.append(node("p", t("ui.recovery_desc"), "small"));
+    card.append(node("p", t("ui.recovery_src", { path: conflict.src_path }), "small path"));
+    card.append(node("p", t("ui.recovery_dst", { path: conflict.dst_path }), "small path"));
+    if (conflict.staging_path) card.append(node("p", t("ui.recovery_staging", { path: conflict.staging_path }), "small path"));
+    if (conflict.error_msg) card.append(node("p", t("ui.recovery_error", { message: conflict.error_msg }), "small path"));
+    card.append(node("p", t("ui.recovery_state", { state: conflict.state }), "small"));
+    card.append(button(t("ui.recovery_checked"), async () => {
       if (state.action) return;
-      if (!await confirmAction("Отметить проверенным?", "Проверь все указанные пути. Подтверждение закроет запись о проблеме, после этого автоматический откат этой операции будет недоступен. Файлы останутся на своих местах.", "Подтвердить")) return;
+      if (!await confirmAction(t("ui.recovery_confirm_title"), t("ui.recovery_confirm_message"), t("ui.review_confirm"))) return;
       state.action = "recovery";
       state.reviewMessage = "";
       updateControls();
@@ -598,27 +647,27 @@ async function refreshHistory() {
   const filtered = query
     ? items.filter((item) => JSON.stringify(item).toLowerCase().includes(query))
     : items;
-  if (!filtered.length) root.append(node("p", query ? "Ничего не найдено." : "Запусков пока нет.", "empty"));
+  if (!filtered.length) root.append(node("p", query ? t("ui.history_not_found") : t("ui.no_runs"), "empty"));
   for (const item of filtered) {
     const card = node("article", undefined, "card");
     const top = node("div", undefined, "current-card");
     const content = node("div");
     const time = new Date(item.started_at);
-    const date = Number.isFinite(time.getTime()) ? time.toLocaleString("ru") : item.started_at;
+    const date = Number.isFinite(time.getTime()) ? time.toLocaleString(state.language) : item.started_at;
     const names = {
-      "review-return": "Возврат с проверки",
-      "review-move": "Перемещение + обучение",
-      "restore-old-sorted": "Перенос из прежней папки",
+      "review-return": t("ui.job_review_return"),
+      "review-move": t("ui.job_review_move"),
+      "restore-old-sorted": t("ui.job_restore_old"),
     };
-    content.append(node("h2", names[item.job_name] || (item.mode === "auto" || item.mode === "manual" ? "Уборка" : "Проверка")));
-    const status = { completed: "Завершено", aborted: "С ошибками", running: "В процессе", recovered: "Восстановлено" };
+    content.append(node("h2", names[item.job_name] || (item.mode === "auto" || item.mode === "manual" ? t("ui.history_cleanup") : t("ui.history_check"))));
+    const status = { completed: t("ui.history_status_completed"), aborted: t("ui.history_status_aborted"), running: t("ui.history_status_running"), recovered: t("ui.history_status_recovered") };
     content.append(node("p", date + " · " + (status[item.status] || item.status), "small"));
     if (item.stats?.scanned !== undefined || item.committed) {
       const parts = [];
-      if (item.stats?.scanned !== undefined) parts.push("Проверено " + number.format(item.stats.scanned));
-      if (item.mode === "auto") parts.push("Перемещено " + number.format(item.stats?.moves ?? item.committed));
-      if (item.stats?.to_review) parts.push("На проверку " + number.format(item.stats.to_review));
-      if (item.stats?.deferred) parts.push("Отложено " + number.format(item.stats.deferred));
+      if (item.stats?.scanned !== undefined) parts.push(t("ui.count_scanned", { n: number.format(item.stats.scanned) }));
+      if (item.mode === "auto") parts.push(t("ui.count_moved", { n: number.format(item.stats?.moves ?? item.committed) }));
+      if (item.stats?.to_review) parts.push(t("ui.count_to_review", { n: number.format(item.stats.to_review) }));
+      if (item.stats?.deferred) parts.push(t("ui.count_deferred", { n: number.format(item.stats.deferred) }));
       content.append(node("p", parts.join(" · "), "small"));
     }
     if (item.error_msg) content.append(node("p", item.error_msg, "small path"));
@@ -627,7 +676,7 @@ async function refreshHistory() {
     const opsBox = node("div", undefined, "ops-list");
     opsBox.hidden = true;
     if (item.committed > 0 && item.status !== "running") {
-      btnGroup.append(button("Файлы", async () => {
+      btnGroup.append(button(t("ui.history_files"), async () => {
         if (!opsBox.hidden) { opsBox.hidden = true; return; }
         const ops = await call("personal_run_operations", item.run_id);
         opsBox.replaceChildren();
@@ -635,13 +684,13 @@ async function refreshHistory() {
           const row = node("div", undefined, "ops-row");
           row.append(node("span", op.src_path + " → " + op.dst_path, "small path"));
           if (op.state === "COMMITTED") {
-            row.append(button("Вернуть файл", async () => {
+            row.append(button(t("ui.history_return_file"), async () => {
               if (state.action) return;
               state.action = "rollback";
               updateControls();
               try {
                 await call("personal_rollback_file", op.dst_path);
-                notify("Возвращаем файл…");
+                notify(t("ui.history_returning_file"));
               } catch (error) {
                 state.action = null;
                 updateControls();
@@ -653,14 +702,14 @@ async function refreshHistory() {
         }
         opsBox.hidden = false;
       }));
-      btnGroup.append(button("Вернуть все", async () => {
+      btnGroup.append(button(t("ui.history_return_all"), async () => {
         if (state.action) return;
-        if (!await confirmAction("Вернуть файлы?", "Kempt попробует вернуть файлы из этого запуска на исходные места. Занятые места сохранятся.", "Вернуть файлы")) return;
+        if (!await confirmAction(t("ui.rollback_confirm_title"), t("ui.rollback_confirm_message"), t("ui.rollback_confirm_action"))) return;
         state.action = "rollback";
         updateControls();
         try {
           await call("personal_rollback", item.run_id);
-          notify("Возвращаем файлы…");
+          notify(t("ui.history_returning_files"));
         } catch (error) {
           state.action = null;
           updateControls();
@@ -683,27 +732,30 @@ $("add-source").addEventListener("click", () => addFolder().catch(showError));
 $("save-folders").addEventListener("click", () => save("folders").catch(showError));
 $("save-schedule").addEventListener("click", () => save("schedule").catch(showError));
 $("toggle-pause").addEventListener("click", () => togglePause().catch(showError));
+$("language-select").addEventListener("change", () => changeLanguage().catch(showError));
 $("windows-startup").addEventListener("change", () => toggleStartup().catch(showError));
 $("refresh-history").addEventListener("click", () => refreshHistory().catch(showError));
 if ($("history-search")) $("history-search").addEventListener("input", () => refreshHistory().catch(showError));
 if ($("cancel-run")) $("cancel-run").addEventListener("click", () => call("run_cancel").then((r) => notify(r.message)).catch(showError));
 window.addEventListener("keydown", (e) => {
   if (!e.ctrlKey || e.altKey || e.shiftKey) return;
-  const views = { "1": "home", "2": "sources", "3": "review", "4": "history" };
+  const views = { "1": "home", "2": "sources", "3": "review", "4": "history", "5": "help" };
   if (views[e.key]) { e.preventDefault(); show(views[e.key]); }
 });
 
 if (typeof qt === "undefined") {
-  notify("Откройте рабочий интерфейс через Kempt.bat.", true);
+  notify("Start Kempt to use this window.", true);
 } else {
   new QWebChannel(qt.webChannelTransport, async (channel) => {
     state.bridge = channel.objects.bridge;
     state.bridge.runner_event.connect(onEvent);
     state.bridge.runner_finished.connect(onFinished);
     try {
+      await loadI18n();
       state.data = await call("personal_get");
       state.inboxes = structuredClone(state.data.settings.inboxes);
       $("min-age").value = state.data.settings.min_age_minutes;
+      $("language-select").value = state.data.settings.language || state.language;
       fillSchedule();
       renderInboxes();
       renderStatus();

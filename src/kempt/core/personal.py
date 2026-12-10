@@ -17,13 +17,13 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from kempt.core.config.loader import ConfigIO
 from kempt.core.document_sort import (
-    DOCUMENT_FOLDERS,
     DocumentTopic,
     extract_document_text,
     matching_topics,
     topic_from_document,
     topic_from_name,
 )
+from kempt.core.i18n import DEFAULT_LANGUAGE, Language, t
 from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.planner.planner import ExecutionPlan, PlannedMove
 from kempt.core.planner.policy import APPDATA_COMPONENT, PolicyGuard
@@ -166,19 +166,31 @@ EXTENSIONS: dict[Category, set[str]] = {
         ".eps",
     },
 }
-CATEGORIES: dict[Category, tuple[str, tuple[str, ...]]] = {
-    "documents": ("Документы и отчёты", ("Documents", "Документы", "Reports", "Отчёты")),
-    "images": ("Фото и скриншоты", ("Images", "Photos", "Фото", "Изображения", "Картинки")),
-    "archives": ("Архивы", ("Archives", "Архивы", "Archive", "Архив")),
-    "installers": ("Установщики", ("Installers", "Установщики")),
-    "firmware": ("Прошивки", ("Firmware", "Прошивки")),
-    "video": ("Видео", ("Videos", "Видео", "Video")),
-    "audio": ("Музыка и аудио", ("Music", "Audio", "Музыка", "Аудио")),
-    "models": ("Модели ИИ", ("AI_Models", "Models", "Модели")),
-    "code": ("Код и данные", ("Code", "Код", "Scripts", "Скрипты")),
-    "design": ("Дизайн и 3D", ("Design", "Дизайн", "3D")),
-    "review": ("На проверку", ("_На проверку", "На проверку", "Review", "_Kempt_Trash")),
+# Folder names (English and Russian) that already count as the destination of a category.
+# Matching data only: the default names for new folders come from ``default_category_folder``.
+CATEGORY_ALIASES: dict[Category, tuple[str, ...]] = {
+    "documents": ("Documents", "Документы", "Reports", "Отчёты"),
+    "images": ("Images", "Photos", "Фото", "Изображения", "Картинки"),
+    "archives": ("Archives", "Архивы", "Archive", "Архив"),
+    "installers": ("Installers", "Установщики"),
+    "firmware": ("Firmware", "Прошивки"),
+    "video": ("Videos", "Видео", "Video", "Media", "Медиа"),
+    "audio": ("Music", "Audio", "Музыка", "Аудио", "Media", "Медиа"),
+    "models": ("AI_Models", "Models", "Модели"),
+    "code": ("Code", "Код", "Scripts", "Скрипты"),
+    "design": ("Design", "Дизайн", "3D"),
+    "review": ("_Review", "_На проверку", "На проверку", "Review", "_Kempt_Trash"),
 }
+
+
+def category_label(category: str) -> str:
+    """Display name of a category in the active language."""
+    return t(f"category.{category}")
+
+
+def default_category_folder(category: str) -> str:
+    """Default destination folder name for a category in the active language."""
+    return t(f"folder.{category}")
 
 
 def extract_domain_from_url(url: str) -> str:
@@ -204,7 +216,7 @@ class ProjectRoute(BaseModel):
     @classmethod
     def safe_name(cls, name: str) -> str:
         if name.startswith(".") or sanitize_filename_component(name) != name:
-            raise ValueError("Название проекта должно быть именем обычной подпапки.")
+            raise ValueError(t("personal.project_name_invalid"))
         return name
 
     @field_validator("keywords")
@@ -212,7 +224,7 @@ class ProjectRoute(BaseModel):
     def safe_keywords(cls, words: list[str]) -> list[str]:
         cleaned = [word.strip() for word in words]
         if any(not word or len(word) > 80 for word in cleaned):
-            raise ValueError("Укажите непустые ключевые слова длиной до 80 символов.")
+            raise ValueError(t("personal.keywords_invalid"))
         return cleaned
 
 
@@ -230,7 +242,7 @@ class Inbox(BaseModel):
     def absolute_folder(cls, value: str) -> str:
         path = Path(value)
         if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
-            raise ValueError("Выберите отдельную папку с файлами.")
+            raise ValueError(t("personal.folder_invalid"))
         return str(path)
 
     @field_validator("routes", "document_folders")
@@ -243,13 +255,14 @@ class Inbox(BaseModel):
                 or sanitize_filename_component(name) != name
                 or any(ord(letter) < 32 for letter in name)
             ):
-                raise ValueError("В назначениях указывайте только имена обычных подпапок.")
+                raise ValueError(t("personal.route_invalid"))
         return routes
 
 
 class PersonalSettings(BaseModel):
+    language: Language = DEFAULT_LANGUAGE
     enabled: bool = False
-    at: str = Field(default="19:30", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    at: str = Field(default="20:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     mode: Literal["auto", "dry-run"] = "auto"
     catch_up: bool = True
     min_age_minutes: int = Field(default=30, ge=0, le=1440)
@@ -263,28 +276,31 @@ class PersonalSettings(BaseModel):
     def distinct_inboxes(self) -> PersonalSettings:
         roots = [Path(inbox.path) for inbox in self.inboxes]
         if len(set(roots)) != len(roots):
-            raise ValueError("Каждую исходную папку можно добавить только один раз.")
+            raise ValueError(t("personal.inbox_duplicate"))
         for inbox in self.inboxes:
             project_names = [project.name.casefold() for project in inbox.projects]
             if len(project_names) != len(set(project_names)):
-                raise ValueError("Названия проектов в одной папке должны различаться.")
+                raise ValueError(t("personal.projects_duplicate"))
             for folder in filter(None, inbox.routes.values()):
                 if Path(inbox.path) / folder in roots:
-                    raise ValueError("Подпапка назначения уже выбрана источником сортировки.")
+                    raise ValueError(t("personal.route_is_source"))
             if documents := inbox.routes.get("documents"):
                 for folder in filter(None, inbox.document_folders.values()):
                     if Path(inbox.path) / documents / folder in roots:
-                        raise ValueError("Подпапка документов уже выбрана источником сортировки.")
+                        raise ValueError(t("personal.docs_is_source"))
                 if project_folder := inbox.document_folders.get("projects"):
                     for project in inbox.projects:
                         if Path(inbox.path) / documents / project_folder / project.name in roots:
-                            raise ValueError("Папка проекта уже выбрана источником сортировки.")
+                            raise ValueError(t("personal.project_is_source"))
         return self
 
 
 def load_personal(config_dir: Path) -> PersonalSettings:
     with (config_dir / CONFIG_FILE).open("rb") as stream:
-        return PersonalSettings.model_validate(tomllib.load(stream))
+        data = tomllib.load(stream)
+    # Configs without a language were written by the Russian-only versions of Kempt.
+    data.setdefault("language", "ru")
+    return PersonalSettings.model_validate(data)
 
 
 def save_personal(config_dir: Path, settings: PersonalSettings) -> None:
@@ -303,15 +319,12 @@ def is_link(path: Path) -> bool:
 
 def check_inbox(path: Path, guard: PolicyGuard) -> None:
     if not path.is_dir() or any(is_link(part) for part in (path, *path.parents)):
-        raise ValueError(f"Папка недоступна или является ссылкой: {path}")
+        raise ValueError(t("check.unavailable", path=path))
     allowed, reason = guard.check_operation(path / "file", None, "move")
     if not allowed:
         if reason and APPDATA_COMPONENT in reason:
-            raise ValueError(
-                f"Папка пропущена: {path} находится внутри AppData, где программы хранят свои данные. "
-                "Kempt такие папки не разбирает."
-            )
-        raise ValueError(f"Папка пропущена: {path} находится в системном расположении Windows.")
+            raise ValueError(t("check.appdata", path=path))
+        raise ValueError(t("check.system", path=path))
 
 
 def personal_file_key(path: Path, info: stat_result) -> str:
@@ -404,8 +417,9 @@ def build_personal_plan(
                 continue
             target = root / folder
             in_documents = meta.path.parent == documents
-            review_reason = "Тип файла не определён." if category == "review" else None
-            explanation = "По расширению файла."
+            review_reason = t("plan.unknown_type") if category == "review" else None
+            explanation = t("plan.by_extension")
+            topic_unknown = False
             source_domain = ""
             try:
                 zone = platform.read_zone_identifier(meta.path)
@@ -416,11 +430,11 @@ def build_personal_plan(
             doc_text = ""
             try:
                 if is_link(target) or (target.exists() and not target.is_dir()):
-                    raise ValueError(f"Назначение недоступно или является ссылкой: {target}")
+                    raise ValueError(t("plan.target_unavailable", path=target))
                 if category == "documents" and any(inbox.document_folders.values()):
                     topic = topic_from_name(meta.path)
                     filename_topics = matching_topics(meta.path.stem)
-                    evidence = "По названию"
+                    evidence = t("plan.evidence_name")
                     stem_lower = meta.path.stem.casefold()
                     projects = [
                         project
@@ -454,7 +468,7 @@ def build_personal_plan(
                                 )
                             ]
                             if len(projects) == 1:
-                                evidence = "По тексту документа"
+                                evidence = t("plan.evidence_text")
                     if len(projects) == 1 and (
                         project_folder := inbox.document_folders.get("projects")
                     ):
@@ -463,38 +477,35 @@ def build_personal_plan(
                             is_link(path) or (path.exists() and not path.is_dir())
                             for path in (target, target.parent)
                         ):
-                            raise ValueError(
-                                f"Папка проекта недоступна или является ссылкой: {target}"
-                            )
-                        explanation = f"{evidence}: проект {projects[0].name}."
+                            raise ValueError(t("plan.project_unavailable", path=target))
+                        explanation = t(
+                            "plan.explain_project", evidence=evidence, project=projects[0].name
+                        )
                         topic = None
                     elif len(projects) > 1:
                         topic = None
                         filename_topics = {"projects", "reports"}
-                        explanation = (
-                            "Несколько проектов подходят по названию или тексту. Общая папка документов."
-                        )
+                        explanation = t("plan.multiple_projects")
                     if (
                         not projects
                         and not filename_topics
                         and not platform.is_file_locked(meta.path)
                     ):
                         topic = topic_from_document(meta.path, meta.size_bytes)
-                        evidence = "По заголовку или тексту"
+                        evidence = t("plan.evidence_heading")
                     if not projects and topic and (child := inbox.document_folders.get(topic)):
                         target /= child
-                        explanation = f"{evidence}: {DOCUMENT_FOLDERS[topic]}."
+                        explanation = t("plan.explain_topic", evidence=evidence, folder=child)
                         if is_link(target) or (target.exists() and not target.is_dir()):
-                            raise ValueError(
-                                f"Назначение недоступно или является ссылкой: {target}"
-                            )
+                            raise ValueError(t("plan.target_unavailable", path=target))
                     elif not projects and len(filename_topics) > 1:
-                        explanation = "В названии несколько тем. Оставлен в общей папке документов."
+                        explanation = t("plan.multiple_topics")
                     elif not projects:
-                        explanation = "Тема не определена. Общая папка документов."
+                        explanation = t("plan.no_topic")
+                        topic_unknown = True
                 if l2_classifier is not None and (
                     category == "review"
-                    or (category == "documents" and explanation.startswith("Тема не определена"))
+                    or (category == "documents" and topic_unknown)
                 ):
                     pred = l2_classifier.predict(
                         str(meta.path),
@@ -520,16 +531,16 @@ def build_personal_plan(
                             review_reason = None
                             l2_profile_id = pred.project_id
                             pct = round(pred.similarity_score * 100)
-                            explanation = (
-                                f"Обученный профиль «{prof_label}» (сходство {pct}%, "
-                                f"Wilson {pred.wilson_confidence:.2f})."
+                            explanation = t(
+                                "plan.l2_profile",
+                                label=prof_label,
+                                pct=pct,
+                                wilson=f"{pred.wilson_confidence:.2f}",
                             )
                         elif pred.similarity_score >= 0.50 and category == "review":
                             l2_profile_id = pred.project_id
                             pct = round(pred.similarity_score * 100)
-                            review_reason = (
-                                f"Похоже на «{prof_label}» ({pct}%). Проверьте и подтвердите."
-                            )
+                            review_reason = t("plan.l2_suggest", label=prof_label, pct=pct)
                 if in_documents and (category != "documents" or target == documents):
                     plan.skipped_count += 1
                     continue
@@ -544,13 +555,13 @@ def build_personal_plan(
                 ):
                     category = "review"
                     l2_routed = False
-                    review_reason = "Найдена точная копия в папке назначения."
+                    review_reason = t("plan.exact_copy")
                     if not (review := inbox.routes.get("review")):
                         plan.skipped_count += 1
                         continue
                     target = root / review
                     if is_link(target) or (target.exists() and not target.is_dir()):
-                        raise ValueError(f"Назначение недоступно или является ссылкой: {target}")
+                        raise ValueError(t("plan.target_unavailable", path=target))
                     dst = target / meta.name
                 if review_reason:
                     explanation = review_reason
@@ -560,7 +571,7 @@ def build_personal_plan(
                         break
                     dst = target / f"{stem} ({index}){suffix}"
                 else:
-                    raise ValueError(f"Не найдено свободное имя: {dst}")
+                    raise ValueError(t("plan.no_free_name", path=dst))
                 allowed, reason = guard.check_operation(meta.path, dst, "move")
                 if not allowed:
                     raise ValueError(f"{meta.path}: {reason}")

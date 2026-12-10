@@ -57,7 +57,7 @@ class DummyRequestInfo:
 
 
 def test_offline_request_interceptor(qapp):
-    """Verifies that Invariant I9 is strictly enforced by OfflineRequestInterceptor."""
+    """Verifies that Invariant I9 is enforced by OfflineRequestInterceptor."""
     interceptor = OfflineRequestInterceptor()
 
     # Allowed schemes: file, qrc, data, blob

@@ -1,4 +1,4 @@
-"""Adversarial Concurrency and WAL Stress Test Suite for Milestone M2.
+"""Concurrency and WAL tests for the journal database.
 
 Covers:
 1. 20 concurrent writer threads under IMMEDIATE transaction mode with busy_timeout=5000.
@@ -38,7 +38,7 @@ def test_wal_20_concurrent_writers_stress(tmp_path: Path) -> None:
 
     All threads wait on a threading.Barrier to force simultaneous contention.
     Verifies that WAL serialization and busy_timeout handle 20 threads with zero
-    data corruption, zero deadlocks, and 100% commit success.
+    data corruption, zero deadlocks, and every commit succeeding.
     """
     db_file = tmp_path / "wal_20_writers.db"
 
@@ -274,7 +274,7 @@ def test_wal_10_parallel_readers_during_500_writer_commits(tmp_path: Path) -> No
 def test_read_only_connection_strict_enforcement(tmp_path: Path) -> None:
     """Verifies that read-only connection with URI mode=ro and PRAGMA query_only=ON
 
-    strictly rejects all mutating DML and DDL commands, raising sqlite3.OperationalError
+    rejects all mutating DML and DDL commands, raising sqlite3.OperationalError
     directly on raw connections and ReadOnlyViolationError (wrapping OperationalError)
     on JournalConnection.
     """

@@ -56,7 +56,6 @@ def extract_features(
     """Extracts normalized TF + char-4gram + domain vector from file path, extension, and content."""
     tokens: list[str] = []
 
-    # Path & filename tokens
     clean_path = path.replace("\\", "/").lower()
     parts = [p for p in re.split(r"[/._\-\s]+", clean_path) if p]
     for p in parts:
@@ -65,7 +64,6 @@ def extract_features(
             if len(p) >= 5:
                 tokens.append(f"stem:{p[:5]}")
 
-    # Extension token
     if "." in path:
         ext = path.rsplit(".", 1)[-1].lower()
         tokens.append(f"ext:{ext}")
@@ -88,7 +86,6 @@ def extract_features(
                 if len(cp) >= 5:
                     tokens.append(f"stem:{cp[:5]}")
 
-    # Size bucket
     if size_bytes > 0:
         bucket = int(math.log10(max(10, size_bytes)))
         tokens.append(f"size_log:{bucket}")
@@ -102,7 +99,6 @@ def extract_features(
         w = 0.5 if t.startswith("stem:") else 1.0
         counts[t] = counts.get(t, 0.0) + w
 
-    # L2 normalize
     norm_sq = sum(v * v for v in counts.values())
     norm = math.sqrt(norm_sq) if norm_sq > 0 else 1.0
 
@@ -114,7 +110,6 @@ def cosine_similarity(v1: dict[str, float], v2: dict[str, float]) -> float:
     if not v1 or not v2:
         return 0.0
 
-    # Iterate over the smaller dict
     if len(v1) > len(v2):
         v1, v2 = v2, v1
 
@@ -310,7 +305,6 @@ class L2KNNClassifier:
             if expected_root and profile.source_root != expected_root:
                 continue
 
-            # Centroid similarity
             sim_centroid = cosine_similarity(features, profile.centroid)
 
             # Top-3 exemplars average similarity
@@ -318,7 +312,6 @@ class L2KNNClassifier:
             ex_scores.sort(reverse=True)
             top_ex_score = sum(ex_scores[:3]) / min(3, len(ex_scores))
 
-            # Blended score
             blended = (self.alpha * sim_centroid) + ((1.0 - self.alpha) * top_ex_score)
             if blended > best_score:
                 best_score = blended

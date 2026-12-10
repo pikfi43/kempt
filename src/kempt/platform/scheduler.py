@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from kempt.core.config.loader import get_default_config_dir, get_default_data_dir
+from kempt.core.i18n import t
 from kempt.core.personal import PERSONAL_JOB, PersonalSettings
 from kempt.platform.process import windowless_command
 
@@ -64,14 +65,14 @@ def apply_personal_task(settings: PersonalSettings, config_dir: Path, data_dir: 
     name = personal_task_name(config_dir, data_dir)
     scheduler = get_task_scheduler_service()
     if scheduler is None:
-        raise RuntimeError("Планировщик Windows недоступен.")
+        raise RuntimeError(t("scheduler.unavailable"))
     if not settings.enabled:
         if verify_task(name)["registered"]:
             scheduler.GetFolder("\\Kempt").GetTask(name).Enabled = False
         return
 
     task = scheduler.NewTask(0)
-    task.RegistrationInfo.Description = "Kempt — ежедневная уборка выбранных папок"
+    task.RegistrationInfo.Description = t("scheduler.description")
     trigger = task.Triggers.Create(2)  # TASK_TRIGGER_DAILY
     trigger.StartBoundary = next_daily_boundary(settings.at, datetime.now()).isoformat()
     trigger.DaysInterval = 1

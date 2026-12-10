@@ -10,15 +10,18 @@ from typing import Any
 
 from PySide6.QtCore import QStandardPaths
 
-from kempt.core.document_sort import DOCUMENT_FOLDERS
+from kempt.core.document_sort import DOCUMENT_FOLDER_ALIASES, default_document_folders
+from kempt.core.i18n import system_language, t, use_configured_language
 from kempt.core.ml.l2_knn import L2KNNClassifier, wilson_lower_bound
 from kempt.core.personal import (
-    CATEGORIES,
+    CATEGORY_ALIASES,
     CONFIG_FILE,
     EXTENSIONS,
     Inbox,
     PersonalSettings,
+    category_label,
     check_inbox,
+    default_category_folder,
     is_link,
     load_personal,
     save_personal,
@@ -27,6 +30,33 @@ from kempt.core.personal_review import checked_review_folder, pending_review
 from kempt.core.planner.policy import PolicyGuard
 from kempt.platform.scheduler import apply_personal_task, personal_task_status
 from kempt.platform.startup import set_startup_enabled, startup_enabled
+
+# Categories sorted out of the box; video and audio share one "Media" folder.
+DEFAULT_ROUTES = {
+    "documents": "documents",
+    "images": "images",
+    "archives": "archives",
+    "installers": "installers",
+    "video": "media",
+    "audio": "media",
+    "review": "review",
+}
+
+
+def existing_document_folders(root: Path, documents: str) -> dict[str, str]:
+    """Default topic folders, reusing folders that already exist under Documents in any language."""
+    folders: dict[str, str] = dict(default_document_folders())
+    nested: dict[str, str] = {}
+    with suppress(OSError):
+        nested = {
+            item.name.casefold(): item.name
+            for item in (root / documents).iterdir()
+            if item.is_dir() and not is_link(item)
+        }
+    for topic, aliases in DOCUMENT_FOLDER_ALIASES.items():
+        if existing := next((nested[a.casefold()] for a in aliases if a.casefold() in nested), ""):
+            folders[topic] = existing
+    return folders
 
 
 def suggested_inbox(path: Path, label: str, *, organize_documents: bool = False) -> Inbox:
@@ -38,17 +68,17 @@ def suggested_inbox(path: Path, label: str, *, organize_documents: bool = False)
             if item.is_dir() and not is_link(item)
         }
     routes = {}
-    for category, (_, aliases) in CATEGORIES.items():
+    for category, aliases in CATEGORY_ALIASES.items():
         existing = next((children[a.casefold()] for a in aliases if a.casefold() in children), "")
-        routes[category] = existing or (
-            aliases[0] if category in ("documents", "images", "archives", "review") else ""
-        )
-    return Inbox(
-        name=label,
-        path=str(path),
-        routes=routes,
-        document_folders=DOCUMENT_FOLDERS.copy() if organize_documents else {},
+        routes[category] = existing or (DEFAULT_ROUTES.get(category, "") and default_category_folder(
+            DEFAULT_ROUTES[category]
+        ))
+    document_folders = (
+        existing_document_folders(path, routes["documents"])
+        if organize_documents and routes.get("documents")
+        else {}
     )
+    return Inbox(name=label, path=str(path), routes=routes, document_folders=document_folders)
 
 
 class PersonalService:
@@ -59,22 +89,25 @@ class PersonalService:
     def settings(self) -> PersonalSettings:
         if (self.config_dir / CONFIG_FILE).exists():
             return load_personal(self.config_dir)
-        locations = [
-            (QStandardPaths.StandardLocation.DownloadLocation, "Загрузки"),
-            (QStandardPaths.StandardLocation.DesktopLocation, "Рабочий стол"),
-        ]
-        return PersonalSettings(
-            inboxes=[
-                suggested_inbox(
-                    path,
-                    label,
-                    organize_documents=location == QStandardPaths.StandardLocation.DownloadLocation,
-                )
-                for location, label in locations
-                if (raw := QStandardPaths.writableLocation(location))
-                and (path := Path(raw)).is_dir()
-            ]
-        )
+        return self.first_run_settings()
+
+    def first_run_settings(self) -> PersonalSettings:
+        """Working defaults for a new user: Downloads is sorted, Desktop is offered but off.
+
+        The daily schedule is pre-filled (20:00) and stays disabled until the user enables it.
+        """
+        language = system_language()
+        use_configured_language(language)
+        inboxes = []
+        for location, label, enabled in (
+            (QStandardPaths.StandardLocation.DownloadLocation, t("settings.location_downloads"), True),
+            (QStandardPaths.StandardLocation.DesktopLocation, t("settings.location_desktop"), False),
+        ):
+            raw = QStandardPaths.writableLocation(location)
+            if raw and (path := Path(raw)).is_dir():
+                inbox = suggested_inbox(path, label, organize_documents=enabled)
+                inboxes.append(inbox.model_copy(update={"enabled": enabled}))
+        return PersonalSettings(language=language, inboxes=inboxes)
 
     def get(self) -> dict[str, Any]:
         settings = self.settings()
@@ -140,10 +173,19 @@ class PersonalService:
             "l2_samples": sum(len(p.exemplars) for p in l2.projects.values()),
             "l2_profile_list": l2_profile_list,
             "suggested_targets": suggested_targets,
-            "document_topics": DOCUMENT_FOLDERS,
+            "document_topics": default_document_folders(),
+            "document_topic_suggestions": {
+                inbox.path: existing_document_folders(Path(inbox.path), inbox.routes["documents"])
+                for inbox in settings.inboxes
+                if inbox.routes.get("documents")
+            },
             "categories": [
-                {"id": key, "label": label, "extensions": sorted(EXTENSIONS.get(key, set()))}
-                for key, (label, _) in CATEGORIES.items()
+                {
+                    "id": key,
+                    "label": category_label(key),
+                    "extensions": sorted(EXTENSIONS.get(key, set())),
+                }
+                for key in CATEGORY_ALIASES
             ],
         }
 
@@ -171,23 +213,23 @@ class PersonalService:
             for route in filter(None, inbox.routes.values()):
                 target = Path(inbox.path) / route
                 if is_link(target) or (target.exists() and not target.is_dir()):
-                    raise ValueError(f"Выберите обычную подпапку для назначения: {target}")
+                    raise ValueError(t("settings.target_invalid", path=target))
             if documents := inbox.routes.get("documents"):
                 for child in filter(None, inbox.document_folders.values()):
                     target = Path(inbox.path) / documents / child
                     if is_link(target) or (target.exists() and not target.is_dir()):
-                        raise ValueError(f"Выберите обычную подпапку для назначения: {target}")
+                        raise ValueError(t("settings.target_invalid", path=target))
                     document_targets.add(target)
                 if project_folder := inbox.document_folders.get("projects"):
                     for project in inbox.projects:
                         target = Path(inbox.path) / documents / project_folder / project.name
                         if is_link(target) or (target.exists() and not target.is_dir()):
-                            raise ValueError(f"Выберите обычную папку проекта: {target}")
+                            raise ValueError(t("settings.project_invalid", path=target))
                         document_targets.add(target)
         if settings.enabled and not any(
             inbox.enabled and any(inbox.routes.values()) for inbox in settings.inboxes
         ):
-            raise ValueError("Включите хотя бы один источник и задайте ему папку назначения.")
+            raise ValueError(t("settings.no_source"))
         schedule_changed = (settings.enabled, settings.at, settings.catch_up) != (
             previous.enabled,
             previous.at,
@@ -219,7 +261,7 @@ class PersonalService:
             (item for item in self.settings().inboxes if Path(item.path) == Path(root)), None
         )
         if inbox is None:
-            raise ValueError("Для этого источника не задана папка на проверку.")
+            raise ValueError(t("review.no_folder"))
         return checked_review_folder(inbox)
 
     def review(self) -> list[dict[str, Any]]:

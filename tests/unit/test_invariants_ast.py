@@ -140,7 +140,7 @@ def test_invariant_i9_core_offline_ast() -> None:
 
 @pytest.mark.unit
 def test_no_unconfined_platform_delete_file_calls() -> None:
-    """Invariant I1: delete_file method calls must strictly reside within core/tx/purge.py."""
+    """Invariant I1: delete_file method calls must reside within core/tx/purge.py."""
     repo_root = Path(__file__).resolve().parent.parent.parent
     src_dir = repo_root / "src"
 

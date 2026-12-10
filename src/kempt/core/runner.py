@@ -18,6 +18,7 @@ from typing import Any
 
 from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
+from kempt.core.i18n import t
 from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.models.records import (
     ReviewItemRecord,
@@ -108,26 +109,26 @@ class KemptRunner:
                 if not power.is_ac_online:
                     return (
                         False,
-                        f"Компьютер работает от батареи ({power.battery_percent}%). Нужно питание от сети.",
+                        t("runner.battery", percent=power.battery_percent),
                     )
             except Exception as exc:
-                self.emit_event("warning", message=f"Не удалось проверить питание: {exc}")
+                self.emit_event("warning", message=t("runner.power_check_failed", error=exc))
 
         idle_sec = settings.idle_minutes * 60
         if idle_sec > 0:
             try:
                 idle = self.platform.get_idle_seconds()
                 if idle < idle_sec:
-                    return False, f"Пользователь активен ({idle:.0f} с бездействия из {idle_sec} с)."
+                    return False, t("runner.user_active", idle=f"{idle:.0f}", limit=idle_sec)
             except Exception as exc:
-                self.emit_event("warning", message=f"Не удалось проверить бездействие: {exc}")
+                self.emit_event("warning", message=t("runner.idle_check_failed", error=exc))
 
         if settings.skip_fullscreen:
             try:
                 if self.platform.is_fullscreen_active():
-                    return False, "Открыто полноэкранное приложение или игра."
+                    return False, t("runner.fullscreen")
             except Exception as exc:
-                self.emit_event("warning", message=f"Не удалось проверить полноэкранный режим: {exc}")
+                self.emit_event("warning", message=t("runner.fullscreen_check_failed", error=exc))
 
         return True, None
 
@@ -144,14 +145,14 @@ class KemptRunner:
         pause_file = self.data_dir.parent / "PAUSE"
         cancel_file = self.data_dir.parent / f"CANCEL-{cancel_token}" if cancel_token else None
         if pause_file.exists():
-            self.emit_event("run_skipped", reason="Уборка приостановлена.")
+            self.emit_event("run_skipped", reason=t("runner.paused"))
             return ExitCode.WARNING_SKIP
 
         # Invariant I10: Acquire named runner mutex Global\Kempt.Run
         try:
             mutex = self.platform.acquire_runner_mutex(timeout_ms=500)
         except Exception as e:
-            self.emit_event("warning", code="W_MUTEX_LOCKED", message=f"Kempt уже выполняет другую операцию: {e}")
+            self.emit_event("warning", code="W_MUTEX_LOCKED", message=t("runner.mutex_locked", error=e))
             return ExitCode.WARNING_SKIP
 
         run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -184,7 +185,7 @@ class KemptRunner:
                 l2_classifier=l2 if l2.projects else None,
             )
             if pause_file.exists() or (cancel_file and cancel_file.exists()):
-                self.emit_event("run_skipped", reason="Уборка остановлена до перемещения файлов.")
+                self.emit_event("run_skipped", reason=t("runner.stopped_early"))
                 return ExitCode.WARNING_SKIP
             for block in dict.fromkeys(plan.policy_blocks):
                 self.emit_event("warning", message=block)
@@ -226,11 +227,11 @@ class KemptRunner:
                         if (not move.src.is_file() or st.st_mtime != move.src_mtime
                                 or st.st_size != move.file_size
                                 or any(is_link(path) for path in (move.src, *move.src.parents, *move.dst.parents))):
-                            raise ValueError(f"Файл или папка изменились после проверки: {move.src}")
+                            raise ValueError(t("runner.changed_after_check", path=move.src))
                         if move.file_id:
                             current_id = self.platform.get_file_id(move.src)
                             if not current_id or move.file_id != f"{current_id[0]}:{current_id[1]}":
-                                raise ValueError(f"Исходный файл был заменён: {move.src}")
+                                raise ValueError(t("runner.source_replaced", path=move.src))
                         assert tx_id is not None
                         op = self.tx_engine.execute_move(
                             src=move.src,
@@ -274,7 +275,7 @@ class KemptRunner:
                     try:
                         l2.save(l2_path)
                     except Exception as exc:
-                        self.emit_event("warning", message=f"Не удалось сохранить историю прогнозов L2: {exc}")
+                        self.emit_event("warning", message=t("runner.l2_history_failed", error=exc))
 
                 stats.update(moves=moves_executed, to_review=reviewed, errors=errors, deferred=deferred)
                 self.tx_engine.finish_run(
@@ -304,7 +305,7 @@ class KemptRunner:
                         stats_json=json.dumps(stats),
                     ))
                 except sqlite3.Error as exc:
-                    self.emit_event("warning", message=f"Не удалось записать проверку в историю: {exc}")
+                    self.emit_event("warning", message=t("runner.review_history_failed", error=exc))
 
             self.emit_event(
                 "run_finished",
@@ -336,7 +337,7 @@ class KemptRunner:
                     run_id=run_id, job_name=job_name, mode=mode,
                     finished_at=utc_now_iso(), status=RunStatus.ABORTED.value, error_msg=str(e),
                 ))
-            self.emit_event("error", message=f"Уборка прервана: {e}")
+            self.emit_event("error", message=t("runner.aborted", error=e))
             return ExitCode.ERROR
         finally:
             if cancel_file and cancel_file.exists():
@@ -360,13 +361,9 @@ class KemptRunner:
         if report and report.recovered_count > 0:
             self.emit_event("crash_recovery", count=report.recovered_count)
         if report.conflicts or report.desyncs:
-            raise RuntimeError(
-                "Не удалось восстановить предыдущую операцию. Проверьте историю до следующей уборки."
-            )
+            raise RuntimeError(t("runner.recovery_failed"))
         unresolved = self.journal_conn.fetchone(
             "SELECT COUNT(*) FROM operations WHERE state IN ('CONFLICT','DESYNC','CONFLICT_SRC_CHANGED')"
         )
         if unresolved and unresolved[0]:
-            raise RuntimeError(
-                f"Есть неразрешённые проблемы восстановления: {unresolved[0]}. Откройте историю."
-            )
+            raise RuntimeError(t("runner.recovery_unresolved", count=unresolved[0]))

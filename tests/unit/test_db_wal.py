@@ -190,7 +190,7 @@ def test_concurrent_wal_reader_non_blocking(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_journal_repository_full_lifecycle(tmp_path: Path) -> None:
-    """Comprehensive test of JournalRepository methods across all 5 tables."""
+    """Test of JournalRepository methods across all 5 tables."""
     db_file = tmp_path / "full_repo.db"
     with open_journal(db_path=db_file) as conn:
         repo = JournalRepository(conn)

@@ -146,7 +146,6 @@ def apply_migrations(conn: JournalConnection) -> int:
     current_ver = get_current_user_version(conn)
     applied_count = 0
 
-    # Ensure schema_migrations table exists
     conn.execute("""
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,

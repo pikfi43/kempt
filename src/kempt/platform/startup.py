@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from kempt.core.i18n import t
 from kempt.core.personal import PERSONAL_JOB
 from kempt.platform.process import gui_command
 from kempt.platform.scheduler import personal_task_name
@@ -42,13 +43,13 @@ def startup_enabled(config_dir: Path, data_dir: Path) -> bool:
 
 def set_startup_enabled(config_dir: Path, data_dir: Path, enabled: bool) -> bool:
     if sys.platform != "win32":
-        raise RuntimeError("Автозапуск окна доступен в Windows.")
+        raise RuntimeError(t("startup.windows_only"))
     shell, path, executable, arguments = _startup_entry(config_dir, data_dir)
     if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise OSError(f"Путь автозапуска занят: {path}")
+        raise OSError(t("startup.path_busy", path=path))
     link = shell.CreateShortcut(str(path))
     if path.exists() and (link.Description != "Kempt" or link.Arguments != arguments):
-        raise OSError(f"В папке автозапуска уже есть другой ярлык: {path}")
+        raise OSError(t("startup.other_shortcut", path=path))
     if enabled:
         path.parent.mkdir(parents=True, exist_ok=True)
         link.TargetPath = str(executable)
@@ -60,5 +61,5 @@ def set_startup_enabled(config_dir: Path, data_dir: Path, enabled: bool) -> bool
         path.unlink(missing_ok=True)
     actual = startup_enabled(config_dir, data_dir)
     if actual != enabled:
-        raise OSError("Windows не сохранила настройку автозапуска.")
+        raise OSError(t("startup.not_saved"))
     return actual
