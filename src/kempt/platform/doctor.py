@@ -16,6 +16,18 @@ from typing import Any
 from kempt.platform.base import Platform, ZoneIdentifier
 from kempt.platform.fake import FakePlatform
 
+# Import name -> purpose; must match [project].dependencies in pyproject.toml.
+CORE_PACKAGES: tuple[tuple[str, str], ...] = (
+    ("pydantic", "Settings validation"),
+    ("tomli_w", "Writing personal.toml"),
+    ("blake3", "Duplicate and integrity hashing"),
+    ("click", "Command line interface"),
+    ("rich", "Terminal formatting and CLI output"),
+    ("pypdf", "PDF title and text for topic sorting"),
+    ("charset_normalizer", "Text encoding detection"),
+    ("defusedxml", "Safe parsing of Office documents"),
+)
+
 
 class CheckStatus(StrEnum):
     PASS = "PASS"
@@ -129,16 +141,7 @@ class DoctorSuite:
     # --- Check 2: Package Dependencies ---
     def check_package_dependencies(self) -> list[DiagnosticResult]:
         res: list[DiagnosticResult] = []
-        core_packages = [
-            ("pydantic", "Data validation schemas"),
-            ("psutil", "Process and system resource tracking"),
-            ("pefile", "PE executable metadata extraction"),
-            ("pypdf", "PDF metadata and inspection"),
-            ("PIL", "Image inspection (Pillow)"),
-            ("rich", "Terminal formatting and CLI output"),
-            ("pytest", "Testing framework"),
-        ]
-        for pkg, purpose in core_packages:
+        for pkg, purpose in CORE_PACKAGES:
             try:
                 __import__(pkg)
                 res.append(
@@ -426,7 +429,7 @@ class DoctorSuite:
         base = app_data_dir or (Path(os.environ.get("APPDATA", ".")) / "Kempt")
         store_dir = base / "store"
 
-        for db_name in ("journal.db", "index.db"):
+        for db_name in ("journal.db",):
             db_path = store_dir / db_name
             if not db_path.exists():
                 res.append(

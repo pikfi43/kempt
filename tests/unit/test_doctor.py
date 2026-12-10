@@ -26,11 +26,10 @@ def test_doctor_package_dependencies() -> None:
     suite = DoctorSuite(platform_inst=FakePlatform())
     results = suite.check_package_dependencies()
     assert len(results) > 0
-    # Core packages like pydantic, rich, pytest must be present
     pkg_names = {r.name for r in results}
     assert "Package: pydantic" in pkg_names
-    assert "Package: pytest" in pkg_names
     assert "Package: rich" in pkg_names
+    assert "Package: pytest" not in pkg_names, "pytest is not shipped with the app"
 
 
 @pytest.mark.unit
@@ -54,7 +53,7 @@ def test_doctor_database_integrity(tmp_path: Path) -> None:
 
     # 1. Non-existent DB reports PASS (not initialized yet)
     res1 = suite.check_database_integrity(app_data_dir=tmp_path)
-    assert len(res1) == 2
+    assert [r.name for r in res1] == ["Database: journal.db"]
     assert all(r.status == CheckStatus.PASS for r in res1)
 
     # 2. Created valid SQLite DB
@@ -117,3 +116,18 @@ def test_doctor_corrupt_database_no_handle_leak(tmp_path: Path) -> None:
     corrupt_db.unlink()
     assert not corrupt_db.exists()
 
+
+
+@pytest.mark.unit
+def test_doctor_requires_exactly_the_declared_runtime_dependencies() -> None:
+    """doctor must not demand packages that pyproject.toml does not install (CI runs on a clean machine)."""
+    import re
+    import tomllib
+
+    from kempt.platform.doctor import CORE_PACKAGES
+
+    pyproject = Path(__file__).parents[2] / "pyproject.toml"
+    declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
+    names = {re.split(r"[<>=;\s\[]", dep, maxsplit=1)[0].lower().replace("-", "_") for dep in declared}
+    windows_only = {"pywin32", "winotify", "send2trash"}
+    assert {pkg for pkg, _ in CORE_PACKAGES} == names - windows_only
