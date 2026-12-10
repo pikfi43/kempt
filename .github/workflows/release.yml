@@ -49,6 +49,8 @@ jobs:
           $empty = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "no-config")
           $out = & dist/Kempt/worker/KemptCLI/KemptCLI.exe --lang ru run --config-dir $empty 2>&1 | Out-String
           if ($LASTEXITCODE -ne 30 -or $out -notmatch "[\u0400-\u04FF]") { throw "Localized error expected, got: $out" }
+          # Exit code 30 was the expected result above; do not let it fail the step.
+          exit 0
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
