@@ -16,6 +16,18 @@ python -m kempt --lang ru run --mode dry-run
 
 Выбранный язык сохраняется в `personal.toml` как параметр `language`.
 
+## Скачивание
+
+Скачайте `Kempt-win64.zip` из [последнего релиза](https://github.com/pikfi43/kempt/releases/latest). Архив (~260 МБ) — автономная сборка для Windows: в неё входят свой Python и движок Qt/WebEngine, устанавливать Python не нужно.
+
+Сравните хэш архива с файлом `Kempt-win64.zip.sha256` из того же релиза:
+
+```powershell
+(Get-FileHash .\Kempt-win64.zip -Algorithm SHA256).Hash
+```
+
+Распакуйте архив и запустите `Kempt.exe`. Папка `worker` должна лежать рядом с ним.
+
 ## Работа с приложением
 
 1. Откройте `Kempt.bat` или ярлык Kempt.
