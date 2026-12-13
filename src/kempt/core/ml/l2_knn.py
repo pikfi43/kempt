@@ -30,9 +30,16 @@ def wilson_lower_bound(positive: int, total: int, z: float = 1.96) -> float:
         z: Quantile for confidence level (1.96 corresponds to 95% confidence).
 
     Returns:
-        float: Lower bound confidence in range [0.0, 1.0].
+        float: Lower bound confidence in range [0.0, 1.0]. 0.0 when total == 0.
+
+    Raises:
+        ValueError: If total < 0 or positive is outside [0, total].
     """
-    if total <= 0:
+    if total < 0:
+        raise ValueError(f"total must be >= 0, got {total}")
+    if positive < 0 or positive > total:
+        raise ValueError(f"positive must be within [0, total={total}], got {positive}")
+    if total == 0:
         return 0.0
 
     p_hat = float(positive) / float(total)
@@ -53,21 +60,50 @@ def extract_features(
     size_bytes: int = 0,
     source_domain: str = "",
 ) -> dict[str, float]:
-    """Extracts normalized TF + char-4gram + domain vector from file path, extension, and content."""
+    """Extracts a normalized sparse TF vector (unit L2 norm) for a file.
+
+    Feature families (no character n-grams are produced):
+        token:/stem:  word tokens and 5-char stems of the file NAME only.
+        dir:          word tokens of the nearest two parent folders, weight 0.5,
+                      so shared folder names do not dominate file-name tokens.
+        ext:          extension taken from the file name (last suffix, double
+                      weight; plus a compound like ``tar.gz`` for double suffixes).
+        domain:       Zone.Identifier origin domain (triple weight).
+        word:/stem:   content words (first 4096 chars) and their 5-char stems.
+        size_log:     log10 size bucket.
+
+    Vectors saved by older versions put parent folder words under ``token:``;
+    they still load, but those parent tokens no longer match new ``dir:`` tokens,
+    so similarity to old exemplars is slightly lower until retrained.
+    """
     tokens: list[str] = []
 
     clean_path = path.replace("\\", "/").lower()
-    parts = [p for p in re.split(r"[/._\-\s]+", clean_path) if p]
-    for p in parts:
+    segments = [seg for seg in clean_path.split("/") if seg]
+    name = segments[-1] if segments else ""
+    parents = segments[:-1][-2:]
+
+    for p in (x for x in re.split(r"[._\-\s]+", name) if x):
         if len(p) >= 2:
             tokens.append(f"token:{p}")
             if len(p) >= 5:
                 tokens.append(f"stem:{p[:5]}")
 
-    if "." in path:
-        ext = path.rsplit(".", 1)[-1].lower()
-        tokens.append(f"ext:{ext}")
-        tokens.append(f"ext:{ext}")  # double weight for extension
+    for parent in parents:
+        for p in (x for x in re.split(r"[._\-\s]+", parent) if x):
+            if len(p) >= 2:
+                tokens.append(f"dir:{p}")
+
+    suffixes = Path(name).suffixes if name else []
+    if suffixes:
+        ext = suffixes[-1].lstrip(".")
+        if ext:
+            tokens.append(f"ext:{ext}")
+            tokens.append(f"ext:{ext}")  # double weight for extension
+            if len(suffixes) >= 2:
+                prev = suffixes[-2].lstrip(".")
+                if prev.isalpha() and ext.isalpha():
+                    tokens.append(f"ext:{prev}.{ext}")
 
     # Zone.Identifier origin domain (high-signal context)
     if source_domain:
@@ -93,10 +129,10 @@ def extract_features(
     if not tokens:
         return {}
 
-    # Count frequencies (exact tokens weight 1.0; morphological stems weight 0.5)
+    # Count frequencies (exact tokens weight 1.0; stems and parent-dir tokens weight 0.5)
     counts: dict[str, float] = {}
     for t in tokens:
-        w = 0.5 if t.startswith("stem:") else 1.0
+        w = 0.5 if t.startswith(("stem:", "dir:")) else 1.0
         counts[t] = counts.get(t, 0.0) + w
 
     norm_sq = sum(v * v for v in counts.values())
@@ -237,6 +273,12 @@ class L2KNNClassifier:
             self.projects[pid].record_outcome(accepted)
             return True
         return False
+
+    def discard_prediction(self, *ref_ids: str | None) -> None:
+        """Stops tracking predictions WITHOUT recording any outcome (neutral)."""
+        for ref in ref_ids:
+            if ref:
+                self.tracked_predictions.pop(ref, None)
 
     def resolve_review_feedback(
         self, item_key: str, op_id: str | None, accepted: bool,
@@ -410,6 +452,8 @@ class L2KNNClassifier:
             str(k): str(v) for k, v in (data.get("tracked_predictions") or {}).items()
         }
         for pid, raw in (data.get("projects") or {}).items():
+            total = max(0, int(raw.get("total_decisions", 0)))
+            successful = min(total, max(0, int(raw.get("successful_decisions", 0))))
             prof = ProjectProfile(
                 project_id=str(raw.get("project_id", pid)),
                 target_dir=str(raw.get("target_dir", "")),
@@ -420,8 +464,8 @@ class L2KNNClassifier:
                     {str(k): float(v) for k, v in ex.items()}
                     for ex in (raw.get("exemplars") or [])
                 ],
-                total_decisions=int(raw.get("total_decisions", 0)),
-                successful_decisions=int(raw.get("successful_decisions", 0)),
+                total_decisions=total,
+                successful_decisions=successful,
                 history_window=[bool(x) for x in (raw.get("history_window") or [])],
                 is_demoted=bool(raw.get("is_demoted", False)),
             )

@@ -83,8 +83,9 @@ def test_review_resolves_legacy_aliases_once(tmp_path: Path) -> None:
     ])
     assert result.exit_code == 0, result.output
     loaded = L2KNNClassifier.load(data / "l2_profiles.json")
-    assert loaded.projects["project"].total_decisions == 1
-    assert loaded.projects["project"].successful_decisions == 1
+    # Confirming in place is neutral: no outcome recorded, both aliases dropped.
+    assert loaded.projects["project"].total_decisions == 0
+    assert loaded.projects["project"].successful_decisions == 0
     assert not loaded.tracked_predictions
 
 

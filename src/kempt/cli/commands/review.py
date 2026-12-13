@@ -96,9 +96,13 @@ def personal_action(
                 l2_path = data / "l2_profiles.json"
                 if l2_path.is_file():
                     try:
+                        # Keeping the file in the review folder is NOT a confirmation of the
+                        # suggested project: record no outcome (neutral), just stop tracking.
                         l2 = L2KNNClassifier.load(l2_path)
-                        updated = l2.resolve_review_feedback(item.key, item.op_id, accepted=True)
-                        if updated:
+                        if item.key in l2.tracked_predictions or (
+                            item.op_id and item.op_id in l2.tracked_predictions
+                        ):
+                            l2.discard_prediction(item.key, item.op_id)
                             l2.save(l2_path)
                     except Exception as l2_exc:
                         message += t("review.learning_warning", error=l2_exc)

@@ -79,7 +79,7 @@ def test_manual_review_move_does_not_inflate_wilson_confidence(tmp_path: Path) -
 
 @pytest.mark.unit
 def test_l2_feedback_loop_confirm_return_and_rollback(tmp_path: Path) -> None:
-    """Tracked L2 predictions receive positive/negative feedback from confirm, return, and rollback."""
+    """Tracked L2 predictions receive positive/negative feedback from confirm (neutral), return, and rollback."""
     cfg = tmp_path / "config"
     data = tmp_path / "data"
     cfg.mkdir()
@@ -166,8 +166,10 @@ def test_l2_feedback_loop_confirm_return_and_rollback(tmp_path: Path) -> None:
     )
     assert conf_res.exit_code == 0, conf_res.output
     l2_after_conf = L2KNNClassifier.load(data / "l2_profiles.json")
-    assert l2_after_conf.projects[pid].total_decisions == 202
-    assert l2_after_conf.projects[pid].successful_decisions == 201
+    # Keeping the file in review is neutral: no credit for the suggested project.
+    assert l2_after_conf.projects[pid].total_decisions == 201
+    assert l2_after_conf.projects[pid].successful_decisions == 200
+    assert rev_key not in l2_after_conf.tracked_predictions
 
 
 @pytest.mark.unit
