@@ -112,13 +112,18 @@ class PolicyGuard:
             if violation := system_path_violation(dst, "Destination"):
                 return False, violation
 
-            # Invariant I11: Destination must not be a reparse point or junction
+            # Invariant I11: neither the destination nor any folder above it may be a link.
+            # Fail-closed: a path whose attributes cannot be read is refused.
             if self.platform is not None:
-                try:
-                    if dst.exists() and self.platform.is_reparse_point(dst):
-                        return False, "Invariant I11: Destination is an NTFS reparse point or directory junction"
-                except Exception:
-                    pass
+                for component in (dst, *dst.parents):
+                    try:
+                        is_link = self.platform.path_exists(component) and self.platform.is_reparse_point(
+                            component
+                        )
+                    except Exception as exc:
+                        return False, f"Invariant I11: Cannot check '{component}' for links: {exc}"
+                    if is_link:
+                        return False, f"Invariant I11: '{component}' is an NTFS reparse point or directory junction"
 
             # Invariant I13: Win32 reserved device names
             for part in dst.parts:

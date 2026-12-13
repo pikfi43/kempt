@@ -41,11 +41,12 @@ forbidden_modules =
     websockets
 
 # -----------------------------------------------------------------------------
-# CONTRACT 3: DELETION ONLY IN KEMPT.CORE.TX.PURGE
-# Invariant I1: The sole point of deletion is purge.py; all other modules cannot delete.
+# CONTRACT 3: ONLY THE TX PACKAGE MAY IMPORT PURGE
+# Import rule only. Direct deletion calls (os.remove, Path.unlink, shutil.rmtree, ...)
+# outside purge.py and the platform adapters are caught by tests/unit/test_invariants_ast.py.
 # -----------------------------------------------------------------------------
 [importlinter:contract:3]
-name = Contract 3: Deletion only in kempt.core.tx.purge
+name = Contract 3: Only the tx package imports purge
 type = forbidden
 source_modules =
     kempt.cli
@@ -62,17 +63,30 @@ forbidden_modules =
 ignore_imports =
     kempt.core.tx.engine -> kempt.core.tx.purge
     kempt.core.tx.rollback -> kempt.core.tx.purge
-    kempt.core.tx.recovery -> kempt.core.tx.purge
     kempt.core.tx -> kempt.core.tx.purge
 
 # -----------------------------------------------------------------------------
-# CONTRACT 4: PLANNER IS PURE LOGIC (NO WIN32 CTYPES COUPLING)
-# Ensures testability on any platform via FakePlatform.
+# CONTRACT 4: CORE NEVER IMPORTS THE WIN32 ADAPTER DIRECTLY
+# Core code reaches the OS only through kempt.platform.get_platform(), so the same
+# logic runs against Win32Platform and FakePlatform.
 # -----------------------------------------------------------------------------
 [importlinter:contract:4]
-name = Contract 4: Planner pure logic isolation
+name = Contract 4: Core uses the platform protocol, not the Win32 adapter
 type = forbidden
 source_modules =
-    kempt.core.planner
+    kempt.core
 forbidden_modules =
     kempt.platform.win32
+allow_indirect_imports = True
+
+# -----------------------------------------------------------------------------
+# CONTRACT 5: CORE NEVER IMPORTS THE GUI OR CLI
+# -----------------------------------------------------------------------------
+[importlinter:contract:5]
+name = Contract 5: Core does not depend on GUI or CLI
+type = forbidden
+source_modules =
+    kempt.core
+forbidden_modules =
+    kempt.gui
+    kempt.cli

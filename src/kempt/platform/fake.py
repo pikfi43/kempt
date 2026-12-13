@@ -15,6 +15,7 @@ from kempt.platform.base import (
     DiskFullError,
     DiskSpace,
     FileId,
+    FileStat,
     MutexAcquisitionError,
     MutexLock,
     PlatformFileNotFoundError,
@@ -162,6 +163,19 @@ class FakePlatform:
         return node
 
     # --- Platform Protocol Implementation ---
+    def path_exists(self, path: Path) -> bool:
+        key = self._normalize_key(path)
+        return key in self.nodes or any(k.startswith(key + "\\") for k in self.nodes)
+
+    def stat_file(self, path: Path) -> FileStat:
+        node = self.nodes.get(self._normalize_key(path))
+        if node is None or node.is_dir:
+            raise PlatformFileNotFoundError(f"File not found: {path}", path=path)
+        return FileStat(size=len(node.content), mtime=node.mtime_ns / 1e9)
+
+    def make_dirs(self, path: Path) -> None:
+        """Directories are implicit in the in-memory filesystem."""
+
     def move_file_atomic(self, src: Path, dst: Path) -> None:
         if "move_file_atomic" in self.fault_hooks:
             self.fault_hooks["move_file_atomic"]((src, dst))
@@ -185,10 +199,9 @@ class FakePlatform:
                 path=dst,
             )
 
-        # Atomic in-memory relocate (preserves file_index and volume_serial)
+        # Like MoveFileExW within a volume: the file keeps its id, content and mtime.
         del self.nodes[src_key]
         node.path = dst
-        node.mtime_ns = time.time_ns()
         self.nodes[dst_key] = node
 
     def copy_file(self, src: Path, dst: Path, overwrite: bool = False) -> None:

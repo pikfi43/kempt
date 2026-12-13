@@ -1,9 +1,7 @@
-"""Unit tests for CrashRecoveryEngine: 12-state matrix resolution and orphaned staging cleanup."""
+"""Unit tests for CrashRecoveryEngine: journal-only resolution of interrupted moves."""
 
 from __future__ import annotations
 
-import os
-import time
 from pathlib import Path
 
 import pytest
@@ -16,7 +14,6 @@ from kempt.core.models.records import (
     TransactionRecord,
 )
 from kempt.core.tx.recovery import CrashRecoveryEngine, RecoveryDecision
-from kempt.core.utils.hashing import hash_bytes_blake3
 from kempt.platform.fake import FakePlatform
 
 
@@ -163,233 +160,98 @@ def test_recovery_does_not_accept_replaced_destination(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_recovery_cross_volume_copying_interrupted_cleans_staging(tmp_path: Path) -> None:
-    """Row 5: COPYING cross-volume, partial staging exists -> clean staging & ABORTED."""
+def test_recovery_destination_without_recorded_file_id_is_conflict_not_roll_forward(tmp_path: Path) -> None:
+    """Size and mtime matching is no proof of identity: without a recorded file id the row is a CONFLICT."""
     platform = FakePlatform()
-    platform.add_file("C:/src/data.bin", b"Full 100% Content")
-    staging_path = Path("D:/dst/.kempt_staging_part.tmp")
-    platform.add_file(staging_path, b"Partial 50% Content")
+    node = platform.add_file("C:/dst/doc.txt", b"Moved Content")
 
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
+    conn = open_journal(tmp_path / "journal.db", auto_migrate=True)
     try:
         engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
-        _setup_run_and_tx(engine.repo, "run_1", "tx_1")
-
-        op = OperationRecord(
-            op_id="op_copy_crash",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/data.bin",
-            dst_path="D:/dst/data.bin",
-            staging_path=str(staging_path),
-            file_size=len(b"Full 100% Content"),
-            src_mtime=100.0,
-            state=OpState.COPYING.value,
-            is_cross_volume=True,
-        )
-        engine.repo.create_operation(op)
+        _setup_run_and_tx(engine.repo)
+        engine.repo.create_operation(OperationRecord(
+            op_id="op_no_id", tx_id="tx_1", run_id="run_1",
+            src_path="C:/src/doc.txt", dst_path="C:/dst/doc.txt",
+            file_size=len(node.content), src_mtime=node.mtime_ns / 1e9,
+            src_file_id=None, state=OpState.PREPARED.value,
+        ))
 
         report = engine.recover()
-        assert report.rolled_back == 1
-        assert report.actions[0].to_state == "ABORTED"
 
-        # Staging must have been cleaned up via PurgeManager
-        assert platform._normalize_key(staging_path) not in platform.nodes
-        # Source remains safe
-        assert "c:\\src\\data.bin" in platform.nodes
-    finally:
-        conn.close()
-
-
-@pytest.mark.unit
-def test_recovery_cross_volume_copied_valid_hash_rolls_forward(tmp_path: Path) -> None:
-    """Row 6: COPIED cross-volume, staging matches hash -> roll forward to COMMITTED."""
-    platform = FakePlatform()
-    content = b"Complete Verified Payload"
-    expected_hash = hash_bytes_blake3(content)
-
-    platform.add_file("C:/src/payload.dat", content)
-    staging_path = Path("D:/dst/.kempt_staging_valid.tmp")
-    platform.add_file(staging_path, content)
-
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
-        _setup_run_and_tx(engine.repo, "run_1", "tx_1")
-
-        op = OperationRecord(
-            op_id="op_copied_ok",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/payload.dat",
-            dst_path="D:/dst/payload.dat",
-            staging_path=str(staging_path),
-            file_size=len(content),
-            src_mtime=100.0,
-            state=OpState.COPIED.value,
-            is_cross_volume=True,
-            hash_blake3=expected_hash,
-        )
-        engine.repo.create_operation(op)
-
-        report = engine.recover()
-        assert report.rolled_forward == 1
-        assert report.actions[0].to_state == "COMMITTED"
-
-        # Destination on D: must now exist
-        assert "d:\\dst\\payload.dat" in platform.nodes
-        assert platform.nodes["d:\\dst\\payload.dat"].content == content
-
-        # Source on C: must be in quarantine
-        assert "c:\\src\\payload.dat" not in platform.nodes
-        q_file = Path("C:/src/.kempt_quarantine/run_1/op_copied_ok_payload.dat")
-        assert platform._normalize_key(q_file) in platform.nodes
-    finally:
-        conn.close()
-
-
-@pytest.mark.unit
-def test_recovery_cross_volume_copied_corrupt_staging_aborts(tmp_path: Path) -> None:
-    """Row 6: COPIED cross-volume, staging hash corrupt -> clean staging & ABORTED."""
-    platform = FakePlatform()
-    content = b"Original Payload"
-    expected_hash = hash_bytes_blake3(content)
-
-    platform.add_file("C:/src/payload.dat", content)
-    staging_path = Path("D:/dst/.kempt_staging_bad.tmp")
-    platform.add_file(staging_path, b"Corrupted bytes during copy")
-
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
-        _setup_run_and_tx(engine.repo, "run_1", "tx_1")
-
-        op = OperationRecord(
-            op_id="op_copied_corrupt",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/payload.dat",
-            dst_path="D:/dst/payload.dat",
-            staging_path=str(staging_path),
-            file_size=len(content),
-            src_mtime=100.0,
-            state=OpState.COPIED.value,
-            is_cross_volume=True,
-            hash_blake3=expected_hash,
-        )
-        engine.repo.create_operation(op)
-
-        report = engine.recover()
-        assert report.rolled_back == 1
-        assert report.actions[0].to_state == "ABORTED"
-
-        # Corrupt staging removed
-        assert platform._normalize_key(staging_path) not in platform.nodes
-        # Source untouched
-        assert "c:\\src\\payload.dat" in platform.nodes
-    finally:
-        conn.close()
-
-
-@pytest.mark.unit
-def test_recovery_cross_volume_published_source_modified_conflict(tmp_path: Path) -> None:
-    """Row 11: PUBLISHED cross-volume, source modified by user post-publish -> CONFLICT_SRC_CHANGED (both preserved)."""
-    platform = FakePlatform()
-    orig_content = b"Initial content v1"
-    modified_content = b"User edited content v2!"
-
-    platform.add_file("D:/dst/file.txt", orig_content)
-    # Source on C: was modified by user!
-    platform.add_file("C:/src/file.txt", modified_content)
-
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
-        _setup_run_and_tx(engine.repo, "run_1", "tx_1")
-
-        op = OperationRecord(
-            op_id="op_pub_mod",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/file.txt",
-            dst_path="D:/dst/file.txt",
-            file_size=len(orig_content),
-            src_mtime=100.0,
-            state=OpState.PUBLISHED.value,
-            is_cross_volume=True,
-            hash_blake3=hash_bytes_blake3(orig_content),
-        )
-        engine.repo.create_operation(op)
-
-        report = engine.recover()
+        assert report.rolled_forward == 0
         assert report.conflicts == 1
-        assert report.actions[0].to_state == "CONFLICT_SRC_CHANGED"
-
-        # Both files MUST be preserved (never destroy user edits!)
-        assert "c:\\src\\file.txt" in platform.nodes
-        assert platform.nodes["c:\\src\\file.txt"].content == modified_content
-        assert "d:\\dst\\file.txt" in platform.nodes
-        assert platform.nodes["d:\\dst\\file.txt"].content == orig_content
+        assert engine.repo.get_operation("op_no_id").state == OpState.CONFLICT.value
+        assert platform.nodes["c:\\dst\\doc.txt"].content == b"Moved Content"
     finally:
         conn.close()
 
 
 @pytest.mark.unit
-def test_recovery_orphaned_staging_sweep(tmp_path: Path) -> None:
-    """Verifies that sweep_orphaned_staging enforces grace period and path normalization."""
-    db_file = tmp_path / "journal.db"
-    conn = open_journal(db_path=db_file)
-
+def test_recovery_source_and_destination_missing_is_desync(tmp_path: Path) -> None:
+    platform = FakePlatform()
+    conn = open_journal(tmp_path / "journal.db", auto_migrate=True)
     try:
-        engine = CrashRecoveryEngine(repository=conn)
+        engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
+        _setup_run_and_tx(engine.repo)
+        engine.repo.create_operation(OperationRecord(
+            op_id="op_gone", tx_id="tx_1", run_id="run_1",
+            src_path="C:/src/doc.txt", dst_path="C:/dst/doc.txt",
+            file_size=3, src_mtime=100.0, state=OpState.PREPARED.value,
+        ))
 
-        target_dir = tmp_path / "downloads"
-        target_dir.mkdir(parents=True, exist_ok=True)
+        report = engine.recover()
 
-        # 1. Stale orphan file: mtime set to 120 seconds in the past (>60s grace period)
-        stale_orphan = target_dir / ".kempt_staging_stale123.tmp"
-        stale_orphan.write_text("Stale orphaned staging data", encoding="utf-8")
-        past_time = time.time() - 120
-        os.utime(stale_orphan, (past_time, past_time))
+        assert report.desyncs == 1
+        assert engine.repo.get_operation("op_gone").state == "DESYNC"
+    finally:
+        conn.close()
 
-        # 2. Young orphan file: mtime current (<60s grace period)
-        young_orphan = target_dir / ".kempt_staging_young456.tmp"
-        young_orphan.write_text("Recently created staging data", encoding="utf-8")
 
-        # 3. Active staging file recorded in DB with normalized/divergent slashes
-        active_staging = target_dir / ".kempt_staging_active789.tmp"
-        active_staging.write_text("Active in-flight staging data", encoding="utf-8")
-        os.utime(active_staging, (past_time, past_time))  # Even if old, it's active!
+@pytest.mark.unit
+@pytest.mark.parametrize("state", ["COPYING", "COPIED", "VERIFIED", "PUBLISHED"])
+def test_recovery_legacy_cross_volume_rows_are_conflict_and_files_untouched(tmp_path: Path, state: str) -> None:
+    """Rows of the removed copy protocol are never resolved by touching files."""
+    platform = FakePlatform()
+    platform.add_file("C:/src/data.bin", b"original")
+    platform.add_file("D:/dst/data.bin", b"original")
+    platform.add_file("D:/dst/.kempt_staging_part.tmp", b"partial")
 
-        _setup_run_and_tx(engine.repo, run_id="run_active", tx_id="tx_active")
-        active_op = OperationRecord(
-            op_id="op_active",
-            tx_id="tx_active",
-            run_id="run_active",
-            src_path=str(tmp_path / "src.txt"),
-            dst_path=str(tmp_path / "dst.txt"),
-            # Store staging path with POSIX forward slashes to test normalization
-            staging_path=str(active_staging).replace("\\", "/"),
-            file_size=active_staging.stat().st_size,
-            state=OpState.COPYING.value,
-        )
-        engine.repo.create_operation(active_op)
+    conn = open_journal(tmp_path / "journal.db", auto_migrate=True)
+    try:
+        engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
+        _setup_run_and_tx(engine.repo)
+        engine.repo.create_operation(OperationRecord(
+            op_id="op_legacy", tx_id="tx_1", run_id="run_1",
+            src_path="C:/src/data.bin", dst_path="D:/dst/data.bin",
+            staging_path="D:/dst/.kempt_staging_part.tmp",
+            file_size=8, src_mtime=100.0, state=state, is_cross_volume=True,
+        ))
 
-        # Run sweep without force: should sweep stale_orphan only
-        cleaned_count = engine.sweep_orphaned_staging(search_roots=[target_dir], force=False)
-        assert cleaned_count == 1
-        assert not stale_orphan.exists()
-        assert young_orphan.exists()  # Preserved by grace period!
-        assert active_staging.exists()  # Preserved by active staging normalization!
+        report = engine.recover()
 
-        # Run sweep with force=True: should sweep young_orphan, but still keep active_staging!
-        cleaned_force = engine.sweep_orphaned_staging(search_roots=[target_dir], force=True)
-        assert cleaned_force == 1
-        assert not young_orphan.exists()
-        assert active_staging.exists()
+        assert report.conflicts == 1
+        assert report.actions[0].decision == RecoveryDecision.CONFLICT
+        assert engine.repo.get_operation("op_legacy").state == OpState.CONFLICT.value
+        assert len(platform.nodes) == 3
+    finally:
+        conn.close()
+
+
+@pytest.mark.unit
+def test_recovery_is_idempotent(tmp_path: Path) -> None:
+    platform = FakePlatform()
+    platform.add_file("C:/src/doc.txt", b"data")
+    conn = open_journal(tmp_path / "journal.db", auto_migrate=True)
+    try:
+        engine = CrashRecoveryEngine(repository=conn, platform_inst=platform)
+        _setup_run_and_tx(engine.repo)
+        engine.repo.create_operation(OperationRecord(
+            op_id="op_1", tx_id="tx_1", run_id="run_1",
+            src_path="C:/src/doc.txt", dst_path="C:/dst/doc.txt",
+            file_size=4, src_mtime=100.0, state=OpState.PREPARED.value,
+        ))
+
+        assert engine.recover().recovered_count == 1
+        assert engine.recover().recovered_count == 0
     finally:
         conn.close()

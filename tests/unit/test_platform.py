@@ -193,3 +193,14 @@ def test_win32_platform_live() -> None:
             if p.exists():
                 with contextlib.suppress(OSError):
                     p.unlink()
+
+
+def test_fake_move_keeps_mtime_and_file_id_like_a_real_rename() -> None:
+    from kempt.platform.fake import FakePlatform
+
+    platform = FakePlatform()
+    node = platform.add_file("C:/a/file.txt", b"x")
+    before_mtime, before_id = node.mtime_ns, platform.get_file_id(Path("C:/a/file.txt"))
+    platform.move_file_atomic(Path("C:/a/file.txt"), Path("C:/b/file.txt"))
+    assert platform.nodes["c:\\b\\file.txt"].mtime_ns == before_mtime
+    assert platform.get_file_id(Path("C:/b/file.txt")) == before_id

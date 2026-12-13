@@ -170,3 +170,27 @@ def test_no_unconfined_platform_delete_file_calls() -> None:
         "Expected at least one authorized delete_file call in core/tx/purge.py"
     )
 
+
+
+@pytest.mark.unit
+def test_production_code_does_not_branch_on_the_fake_platform() -> None:
+    """Core logic must be identical on Win32Platform and FakePlatform: no peeking at fake internals."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    offenders = []
+    for py_file in (repo_root / "src" / "kempt").rglob("*.py"):
+        if py_file.name == "fake.py":
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in {"nodes", "_normalize_key"}:
+                offenders.append(f"{py_file.relative_to(repo_root)}:{node.lineno} .{node.attr}")
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "hasattr"
+                and len(node.args) == 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in {"nodes", "_normalize_key"}
+            ):
+                offenders.append(f"{py_file.relative_to(repo_root)}:{node.lineno} hasattr(..., {node.args[1].value!r})")
+    assert not offenders, "\n".join(offenders)

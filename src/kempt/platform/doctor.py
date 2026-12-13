@@ -93,7 +93,6 @@ class DoctorSuite:
         results.append(self.check_task_scheduler())
         results.append(self.check_disk_space())
         results.extend(self.check_database_integrity(app_data_dir))
-        results.append(self.check_quarantine_health(app_data_dir))
 
         sys_info = {
             "os": platform.platform(),
@@ -405,7 +404,7 @@ class DoctorSuite:
                     name="Disk Free Space (C:)",
                     status=CheckStatus.WARN,
                     message=f"Low disk space: {free_gb:.2f} GB free of {total_gb:.1f} GB",
-                    remediation="Recommended free space is at least 5 GB for staging and quarantine",
+                    remediation="Recommended free space is at least 5 GB",
                 )
             return DiagnosticResult(
                 check_id="disk.space",
@@ -489,43 +488,3 @@ class DoctorSuite:
                     with contextlib.suppress(Exception):
                         conn.close()
         return res
-
-    # --- Check 9: Quarantine Health ---
-    def check_quarantine_health(self, app_data_dir: Path | None = None) -> DiagnosticResult:
-        base = app_data_dir or (Path(os.environ.get("APPDATA", ".")) / "Kempt")
-        quarantine_dir = base / "quarantine"
-        quarantine_dir.mkdir(parents=True, exist_ok=True)
-
-        if isinstance(self.platform, FakePlatform):
-            probe_path = quarantine_dir / ".probe"
-            self.platform.add_file(probe_path, content=b"probe")
-            self.platform.nodes.pop(self.platform._normalize_key(probe_path), None)
-            return DiagnosticResult(
-                check_id="storage.quarantine",
-                category="Storage",
-                name="Quarantine Directory",
-                status=CheckStatus.PASS,
-                message=f"Simulated quarantine accessible at {quarantine_dir}",
-            )
-
-        try:
-            quarantine_dir.mkdir(parents=True, exist_ok=True)
-            test_file = quarantine_dir / ".probe"
-            test_file.write_text("probe", encoding="utf-8")
-            test_file.unlink(missing_ok=True)
-            return DiagnosticResult(
-                check_id="storage.quarantine",
-                category="Storage",
-                name="Quarantine Directory",
-                status=CheckStatus.PASS,
-                message=f"Accessible and writable at {quarantine_dir}",
-            )
-        except Exception as e:
-            return DiagnosticResult(
-                check_id="storage.quarantine",
-                category="Storage",
-                name="Quarantine Directory",
-                status=CheckStatus.FAIL,
-                message=f"Cannot write to quarantine directory: {e}",
-                remediation=f"Verify write permissions for folder: {quarantine_dir}",
-            )

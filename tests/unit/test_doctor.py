@@ -73,14 +73,6 @@ def test_doctor_database_integrity(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_doctor_quarantine_health(tmp_path: Path) -> None:
-    suite = DoctorSuite(platform_inst=FakePlatform())
-    res = suite.check_quarantine_health(app_data_dir=tmp_path)
-    assert res.status == CheckStatus.PASS
-    assert (tmp_path / "quarantine").exists()
-
-
-@pytest.mark.unit
 def test_doctor_report_aggregation(fake_platform: FakePlatform, tmp_path: Path) -> None:
     suite = DoctorSuite(platform_inst=fake_platform)
     report = suite.run_all(app_data_dir=tmp_path)

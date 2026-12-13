@@ -1,22 +1,22 @@
-"""Unit tests for TransactionEngine: intra-volume atomic rename, 6-state cross-volume moves, and invariants."""
+"""Unit tests for TransactionEngine: intra-volume atomic rename, refusal of cross-volume moves, and invariants."""
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from kempt.core.db import open_journal
 from kempt.core.models.records import RunMode
-from kempt.core.tx.engine import (
+from kempt.core.tx.engine import TransactionEngine
+from kempt.core.tx.errors import (
+    CrossVolumeMoveError,
     DestinationExistsError,
-    InsufficientSpaceError,
     JournalUpdateError,
-    TransactionEngine,
-    VerificationError,
+    JournalWriteError,
 )
 from kempt.core.tx.recovery import CrashRecoveryEngine
-from kempt.core.utils.hashing import hash_bytes_blake3
 from kempt.platform.base import (
     CloudPlaceholderError,
     ReparsePointError,
@@ -106,10 +106,8 @@ def test_intra_volume_destination_exists_rejected(tmp_path: Path) -> None:
             assert dst_file.exists()
             assert dst_file.read_text(encoding="utf-8") == "Existing Destination Data"
 
-            # Operation record in DB must be ABORTED
-            ops = conn.fetchall("SELECT state FROM operations WHERE tx_id = ?", (tx.tx_id,))
-            assert len(ops) == 1
-            assert ops[0][0] == "ABORTED"
+            # The check happens before journaling: no row is written
+            assert conn.fetchall("SELECT state FROM operations WHERE tx_id = ?", (tx.tx_id,)) == []
 
             engine.abort_transaction(tx.tx_id)
         finally:
@@ -122,14 +120,16 @@ def test_intra_volume_reparse_point_omitted(tmp_path: Path) -> None:
     platform = FakePlatform()
     platform.add_file("C:/fake/symlink.txt", b"data", is_reparse=True)
 
-    engine = TransactionEngine(platform_inst=platform)
-    run = engine.begin_run(job_name="reparse_test")
-    tx = engine.begin_transaction(run.run_id)
+    with open_journal(tmp_path / "journal.db", auto_migrate=True) as conn:
+        engine = TransactionEngine(repository=conn, platform_inst=platform)
+        run = engine.begin_run(job_name="reparse_test")
+        tx = engine.begin_transaction(run.run_id)
 
-    with pytest.raises(ReparsePointError):
-        engine.execute_move("C:/fake/symlink.txt", "C:/fake/dst.txt", tx_id=tx.tx_id, run_id=run.run_id)
+        with pytest.raises(ReparsePointError):
+            engine.execute_move("C:/fake/symlink.txt", "C:/fake/dst.txt", tx_id=tx.tx_id, run_id=run.run_id)
 
-    engine.finish_run(run.run_id)
+        assert conn.fetchall("SELECT 1 FROM operations") == []
+        engine.finish_run(run.run_id)
 
 
 @pytest.mark.unit
@@ -138,14 +138,16 @@ def test_intra_volume_locked_file_rejected(tmp_path: Path) -> None:
     platform = FakePlatform()
     platform.add_file("C:/fake/locked.txt", b"data", is_locked=True)
 
-    engine = TransactionEngine(platform_inst=platform)
-    run = engine.begin_run(job_name="locked_test")
-    tx = engine.begin_transaction(run.run_id)
+    with open_journal(tmp_path / "journal.db", auto_migrate=True) as conn:
+        engine = TransactionEngine(repository=conn, platform_inst=platform)
+        run = engine.begin_run(job_name="locked_test")
+        tx = engine.begin_transaction(run.run_id)
 
-    with pytest.raises(SharingViolationError):
-        engine.execute_move("C:/fake/locked.txt", "C:/fake/dst.txt", tx_id=tx.tx_id, run_id=run.run_id)
+        with pytest.raises(SharingViolationError):
+            engine.execute_move("C:/fake/locked.txt", "C:/fake/dst.txt", tx_id=tx.tx_id, run_id=run.run_id)
 
-    engine.finish_run(run.run_id)
+        assert conn.fetchall("SELECT 1 FROM operations") == []
+        engine.finish_run(run.run_id)
 
 
 @pytest.mark.unit
@@ -154,163 +156,99 @@ def test_intra_volume_cloud_placeholder_rejected(tmp_path: Path) -> None:
     platform = FakePlatform()
     platform.add_file("C:/fake/cloud.txt", b"data", is_cloud=True)
 
-    engine = TransactionEngine(platform_inst=platform)
-    run = engine.begin_run(job_name="cloud_test")
-    tx = engine.begin_transaction(run.run_id)
+    with open_journal(tmp_path / "journal.db", auto_migrate=True) as conn:
+        engine = TransactionEngine(repository=conn, platform_inst=platform)
+        run = engine.begin_run(job_name="cloud_test")
+        tx = engine.begin_transaction(run.run_id)
 
-    with pytest.raises(CloudPlaceholderError):
-        engine.execute_move("C:/fake/cloud.txt", "C:/fake/dst.txt", tx_id=tx.tx_id, run_id=run.run_id)
+        with pytest.raises(CloudPlaceholderError):
+            engine.execute_move("C:/fake/cloud.txt", "C:/fake/dst.txt", tx_id=tx.tx_id, run_id=run.run_id)
 
-    engine.finish_run(run.run_id)
+        assert conn.fetchall("SELECT 1 FROM operations") == []
+        engine.finish_run(run.run_id)
 
 
 @pytest.mark.unit
-def test_cross_volume_6_state_protocol_success() -> None:
-    """Verifies complete 6-state progression across simulated volumes (C: -> D:)."""
+def test_cross_volume_move_is_refused_before_any_journal_row() -> None:
+    """Moves between volumes are not supported: nothing is journaled and nothing moves."""
     platform = FakePlatform()
-    content = b"Cross Volume Data Payload for Verification"
-    platform.add_file("C:/data/report.pdf", content, zone_id=3)
+    platform.add_file("C:/data/report.pdf", b"payload", zone_id=3)
 
-    # Use InMemoryJournalRepository for pure mock tests
-    engine = TransactionEngine(platform_inst=platform)
+    with open_journal(Path(tempfile.mkdtemp()) / "journal.db", auto_migrate=True) as conn:
+        engine = TransactionEngine(repository=conn, platform_inst=platform)
+        run = engine.begin_run(job_name="cross_vol_job")
+        tx = engine.begin_transaction(run.run_id)
 
-    run = engine.begin_run(job_name="cross_vol_job")
-    tx = engine.begin_transaction(run.run_id)
+        with pytest.raises(CrossVolumeMoveError):
+            engine.execute_move("C:/data/report.pdf", "D:/archive/report.pdf", tx_id=tx.tx_id, run_id=run.run_id)
 
-    op = engine.execute_move("C:/data/report.pdf", "D:/archive/report.pdf", tx_id=tx.tx_id, run_id=run.run_id)
-
-    assert op.state == "COMMITTED"
-    assert op.is_cross_volume
-    assert op.hash_blake3 == hash_bytes_blake3(content)
-
-    # Destination on D: must exist with exact content
-    dst_k = platform._normalize_key(Path("D:/archive/report.pdf"))
-    assert dst_k in platform.nodes
-    assert platform.nodes[dst_k].content == content
-
-    # Source on C: must no longer exist at original path
-    src_k = platform._normalize_key(Path("C:/data/report.pdf"))
-    assert src_k not in platform.nodes
-
-    # Quarantine on C: must contain the isolated source file
-    q_dir = Path("C:/data/.kempt_quarantine") / run.run_id
-    q_file = q_dir / f"{op.op_id}_report.pdf"
-    q_k = platform._normalize_key(q_file)
-    assert q_k in platform.nodes
-    assert platform.nodes[q_k].content == content
-
-    # Alternate Data Stream (:Zone.Identifier) must be preserved
-    assert "Zone.Identifier" in platform.nodes[dst_k].ads_streams
-
-    engine.commit_transaction(tx.tx_id)
-    engine.finish_run(run.run_id)
+        assert conn.fetchall("SELECT 1 FROM operations") == []
+        assert "c:\\data\\report.pdf" in platform.nodes
+        assert "d:\\archive\\report.pdf" not in platform.nodes
+        engine.finish_run(run.run_id, status="aborted")
 
 
 @pytest.mark.unit
-def test_cross_volume_insufficient_space_rejected() -> None:
-    """Verifies cross-volume move aborts before copying if disk space is insufficient."""
+def test_prepared_row_records_real_size_mtime_and_file_id(tmp_path: Path) -> None:
+    """The journal row carries the identity data that recovery and rollback rely on."""
+    with open_journal(tmp_path / "journal.db", auto_migrate=True) as conn:
+        engine = TransactionEngine(repository=conn)
+        run = engine.begin_run(job_name="identity")
+        tx = engine.begin_transaction(run.run_id)
+        src = tmp_path / "a.txt"
+        src.write_bytes(b"12345")
+        mtime = src.stat().st_mtime
+        file_id = str(engine.platform.get_file_id(src))
+
+        op = engine.execute_move(src, tmp_path / "sub" / "a.txt", tx_id=tx.tx_id, run_id=run.run_id)
+
+        assert op.file_size == 5
+        assert op.src_mtime == pytest.approx(mtime, abs=1e-3)
+        assert op.src_file_id == file_id
+        engine.finish_run(run.run_id)
+
+
+@pytest.mark.unit
+def test_journal_write_failure_leaves_disk_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the PREPARED row cannot be written, the file is not moved."""
+    with open_journal(tmp_path / "journal.db", auto_migrate=True) as conn:
+        engine = TransactionEngine(repository=conn)
+        run = engine.begin_run(job_name="journal-write-failure")
+        tx = engine.begin_transaction(run.run_id)
+        src, dst = tmp_path / "source.txt", tmp_path / "target.txt"
+        src.write_text("keep me", encoding="utf-8")
+
+        def broken(_op: object) -> None:
+            raise OSError("disk I/O error")
+
+        monkeypatch.setattr(engine.repository, "create_operation", broken)
+        with pytest.raises(JournalWriteError):
+            engine.execute_move(src, dst, tx_id=tx.tx_id, run_id=run.run_id)
+
+        assert src.read_text(encoding="utf-8") == "keep me"
+        assert not dst.exists()
+        engine.finish_run(run.run_id, status="aborted")
+
+
+@pytest.mark.unit
+def test_failed_filesystem_move_marks_row_aborted(tmp_path: Path) -> None:
+    """A move that fails on disk leaves the source in place and an ABORTED row."""
     platform = FakePlatform()
-    large_content = b"X" * (1024 * 1024)
-    platform.add_file("C:/large.bin", large_content)
+    platform.add_file("C:/docs/file.txt", b"data")
 
-    # Set free space on D: volume to very low
-    vol_d_serial = platform.volumes["D:"].serial_number
-    platform.simulated_free_bytes[vol_d_serial] = 1000  # Only 1000 bytes free
+    def fail(_args: object) -> None:
+        raise OSError("simulated I/O failure")
 
-    engine = TransactionEngine(platform_inst=platform)
-    run = engine.begin_run(job_name="space_test")
-    tx = engine.begin_transaction(run.run_id)
+    platform.fault_hooks["move_file_atomic"] = fail
+    with open_journal(tmp_path / "journal.db", auto_migrate=True) as conn:
+        engine = TransactionEngine(repository=conn, platform_inst=platform)
+        run = engine.begin_run(job_name="failed_move")
+        tx = engine.begin_transaction(run.run_id)
 
-    with pytest.raises(InsufficientSpaceError):
-        engine.execute_move("C:/large.bin", "D:/large.bin", tx_id=tx.tx_id, run_id=run.run_id)
+        with pytest.raises(OSError, match="simulated"):
+            engine.execute_move("C:/docs/file.txt", "C:/docs/out/file.txt", tx_id=tx.tx_id, run_id=run.run_id)
 
-    # Source file remains intact
-    assert "c:\\large.bin" in platform.nodes
-    engine.finish_run(run.run_id)
-
-
-@pytest.mark.unit
-def test_cross_volume_verification_failure_cleans_staging(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Simulates checksum mismatch during verification: cleans staging and aborts."""
-    platform = FakePlatform()
-    content = b"Original Content"
-    platform.add_file("C:/docs/file.txt", content)
-
-    engine = TransactionEngine(platform_inst=platform)
-    run = engine.begin_run(job_name="corrupt_test")
-    tx = engine.begin_transaction(run.run_id)
-
-    # Force hash computation of staging to return a mismatched hash
-    original_compute = engine._compute_hash
-    def corrupted_hash(path: Path) -> str:
-        if "staging" in str(path):
-            return "corrupted_hash_mismatch"
-        return original_compute(path)
-
-    monkeypatch.setattr(engine, "_compute_hash", corrupted_hash)
-
-    with pytest.raises(VerificationError, match="BLAKE3 checksum mismatch"):
-        engine.execute_move("C:/docs/file.txt", "D:/docs/file.txt", tx_id=tx.tx_id, run_id=run.run_id)
-
-    # Staging must have been cleaned up
-    staging_keys = [k for k in platform.nodes if "staging" in k]
-    assert len(staging_keys) == 0
-
-    # Destination was NOT published
-    assert "d:\\docs\\file.txt" not in platform.nodes
-
-    # Source is intact
-    assert "c:\\docs\\file.txt" in platform.nodes
-
-    engine.finish_run(run.run_id)
-
-
-@pytest.mark.unit
-def test_stream_copy_with_hash_hashes_source_content(tmp_path: Path) -> None:
-    """Regression: _stream_copy_with_hash hashes source bytes during streaming write."""
-    src = tmp_path / "source_stream.bin"
-    dst = tmp_path / "dst_stream.bin"
-
-    data = b"Streaming Verification Payload for Defect 1 Regression" * 1000
-    src.write_bytes(data)
-
-    engine = TransactionEngine()
-    computed_hash, total_bytes = engine._stream_copy_with_hash(src, dst)
-
-    assert total_bytes == len(data)
-    assert dst.exists()
-    assert dst.read_bytes() == data
-
-    # Verify that computed_hash matches source content digest
-    assert computed_hash == hash_bytes_blake3(data)
-
-
-@pytest.mark.unit
-def test_cross_volume_staging_no_collision_for_identical_filenames() -> None:
-    """Regression: Two operations moving identically-named files in same run use unique op_id staging."""
-    platform = FakePlatform()
-    content1 = b"Data from DirA"
-    content2 = b"Data from DirB"
-
-    platform.add_file("C:/dirA/data.csv", content1)
-    platform.add_file("C:/dirB/data.csv", content2)
-
-    engine = TransactionEngine(platform_inst=platform)
-    run = engine.begin_run(job_name="batch_same_name")
-    tx = engine.begin_transaction(run.run_id)
-
-    op1 = engine.execute_move("C:/dirA/data.csv", "D:/archive/data_1.csv", tx_id=tx.tx_id, run_id=run.run_id)
-    op2 = engine.execute_move("C:/dirB/data.csv", "D:/archive/data_2.csv", tx_id=tx.tx_id, run_id=run.run_id)
-
-    assert op1.staging_path is not None
-    assert op2.staging_path is not None
-    assert op1.staging_path != op2.staging_path
-    assert op1.op_id in op1.staging_path
-    assert op2.op_id in op2.staging_path
-
-    assert "d:\\archive\\data_1.csv" in platform.nodes
-    assert "d:\\archive\\data_2.csv" in platform.nodes
-    assert platform.nodes["d:\\archive\\data_1.csv"].content == content1
-    assert platform.nodes["d:\\archive\\data_2.csv"].content == content2
-
-    engine.finish_run(run.run_id)
+        assert "c:\\docs\\file.txt" in platform.nodes
+        rows = conn.fetchall("SELECT state FROM operations WHERE tx_id = ?", (tx.tx_id,))
+        assert [r[0] for r in rows] == ["ABORTED"]
+        engine.finish_run(run.run_id, status="aborted")

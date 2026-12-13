@@ -1,14 +1,14 @@
-"""Transactional engine, atomic moves, recovery, rollback, and quarantine."""
+"""Journaled moves inside one volume, crash recovery and rollback."""
 
-from kempt.core.tx.engine import (
+from kempt.core.tx.engine import TransactionEngine, check_no_reparse_points
+from kempt.core.tx.errors import (
+    CrossVolumeMoveError,
     DestinationExistsError,
-    InMemoryJournalRepository,
-    InsufficientSpaceError,
     JournalUpdateError,
-    SourceModifiedError,
-    TransactionEngine,
+    JournalWriteError,
+    RollbackCollisionError,
     TransactionEngineError,
-    VerificationError,
+    TransactionError,
 )
 from kempt.core.tx.purge import PurgeManager, PurgeSecurityViolation
 from kempt.core.tx.recovery import (
@@ -19,18 +19,16 @@ from kempt.core.tx.recovery import (
 )
 from kempt.core.tx.rollback import (
     OperationRollbackResult,
-    RollbackCollisionError,
     RollbackManager,
     RollbackSummary,
-    TransactionError,
 )
 
 __all__ = [
     "CrashRecoveryEngine",
+    "CrossVolumeMoveError",
     "DestinationExistsError",
-    "InMemoryJournalRepository",
-    "InsufficientSpaceError",
     "JournalUpdateError",
+    "JournalWriteError",
     "OperationRollbackResult",
     "PurgeManager",
     "PurgeSecurityViolation",
@@ -40,9 +38,8 @@ __all__ = [
     "RollbackCollisionError",
     "RollbackManager",
     "RollbackSummary",
-    "SourceModifiedError",
     "TransactionEngine",
     "TransactionEngineError",
     "TransactionError",
-    "VerificationError",
+    "check_no_reparse_points",
 ]

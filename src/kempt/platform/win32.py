@@ -17,6 +17,7 @@ from kempt.platform.base import (
     DiskFullError,
     DiskSpace,
     FileId,
+    FileStat,
     LockViolationError,
     MutexAcquisitionError,
     MutexLock,
@@ -261,6 +262,19 @@ class Win32MutexLock:
 class Win32Platform:
     """Production implementation of Platform protocol using native Win32 APIs via ctypes."""
 
+    def path_exists(self, path: Path) -> bool:
+        return os.path.lexists(path)
+
+    def stat_file(self, path: Path) -> FileStat:
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError as exc:
+            raise PlatformFileNotFoundError(f"File not found: {path}", path=path) from exc
+        return FileStat(size=st.st_size, mtime=st.st_mtime)
+
+    def make_dirs(self, path: Path) -> None:
+        path.mkdir(parents=True, exist_ok=True)
+
     def move_file_atomic(self, src: Path, dst: Path) -> None:
         """Atomic intra-volume move without replace (Invariant I2)."""
         src_ext = _to_extended_path(src)
@@ -416,15 +430,16 @@ class Win32Platform:
         return bool(attrs & cloud_mask)
 
     def is_reparse_point(self, path: Path) -> bool:
-        path_ext = _to_extended_path(path, resolve=False)
-        attrs = kernel32.GetFileAttributesW(path_ext)
-        if attrs == INVALID_FILE_ATTRIBUTES:
-            try:
-                st = os.lstat(path)
-                return bool(getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT)
-            except Exception:
-                return False
-        return bool(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+        """True for symlinks, junctions, mount points and cloud files.
+
+        A missing path is not a reparse point. Any other failure to read the attributes
+        raises, so callers deny the operation instead of assuming the path is safe.
+        """
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return False
+        return bool(getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT)
 
     def is_file_locked(self, path: Path) -> bool:
         path_ext = _to_extended_path(path)

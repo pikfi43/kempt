@@ -25,6 +25,14 @@ class FileId:
 
 
 @dataclass(frozen=True, slots=True)
+class FileStat:
+    """Size and modification time of a file, read without following reparse points."""
+
+    size: int
+    mtime: float
+
+
+@dataclass(frozen=True, slots=True)
 class VolumeInfo:
     """Filesystem metadata for a storage volume.
 
@@ -188,6 +196,23 @@ class MutexLock(Protocol):
 @runtime_checkable
 class Platform(Protocol):
     """Abstract interface isolating all Windows OS, NTFS, and hardware calls."""
+
+    # --- Filesystem Queries ---
+    def path_exists(self, path: Path) -> bool:
+        """True if a file, directory or link exists at path (links are not followed)."""
+        ...
+
+    def stat_file(self, path: Path) -> FileStat:
+        """Size and mtime of a file.
+
+        Raises:
+            PlatformFileNotFoundError: If path does not exist.
+        """
+        ...
+
+    def make_dirs(self, path: Path) -> None:
+        """Creates a directory and its parents if they do not exist."""
+        ...
 
     # --- Filesystem Atomic Operations ---
     def move_file_atomic(self, src: Path, dst: Path) -> None:

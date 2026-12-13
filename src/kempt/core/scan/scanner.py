@@ -157,9 +157,7 @@ class FileScanner:
         mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
         file_id_str = None
         try:
-            file_id_tuple = self.platform.get_file_id(file_path)
-            if file_id_tuple:
-                file_id_str = f"{file_id_tuple[0]}:{file_id_tuple[1]}"
+            file_id_str = str(self.platform.get_file_id(file_path))
         except Exception:
             pass
 

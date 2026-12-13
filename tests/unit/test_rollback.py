@@ -1,268 +1,214 @@
-"""Unit tests for RollbackManager: multi-level rollback scopes, collision avoidance, and quarantine restoration."""
+"""Unit tests for RollbackManager: multi-level rollback scopes, collision avoidance, and file-id and mtime checks."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from tx_helpers import forward_move
 
 from kempt.core.db import open_journal
+from kempt.core.db.connection import JournalConnection
 from kempt.core.models.records import (
     OperationRecord,
     OpState,
     RollbackTarget,
     RunRecord,
     TransactionRecord,
-    TxStatus,
+    utc_now_iso,
 )
 from kempt.core.tx.rollback import (
     RollbackCollisionError,
     RollbackManager,
     TransactionError,
 )
-from kempt.core.utils.hashing import hash_bytes_blake3
+from kempt.platform import get_platform
 from kempt.platform.fake import FakePlatform
 
 
+@pytest.fixture
+def journal(tmp_path: Path) -> Iterator[JournalConnection]:
+    conn = open_journal(db_path=tmp_path / "journal.db", auto_migrate=True)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 @pytest.mark.unit
-def test_rollback_tx_scope_success(tmp_path: Path) -> None:
+def test_rollback_tx_scope_success(journal: JournalConnection) -> None:
     """Verifies rollback by --tx restores files back to src in reverse order."""
     platform = FakePlatform()
     content1 = b"Payload File 1"
     content2 = b"Payload File 2"
-    platform.add_file("C:/dst/f1.txt", content1)
-    platform.add_file("C:/dst/f2.txt", content2)
+    platform.add_file("C:/src/f1.txt", content1)
+    platform.add_file("C:/src/f2.txt", content2)
 
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn, platform_inst=platform)
-        mgr.repo.create_run(RunRecord(run_id="run_1", job_name="job_1"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_1", run_id="run_1", status=TxStatus.COMMITTED))
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, "C:/src/f1.txt", "C:/dst/f1.txt")
+    forward_move(mgr.repo, platform, "C:/src/f2.txt", "C:/dst/f2.txt")
+    op_ids = [op.op_id for op in mgr.repo.list_operations_by_tx("tx_1")]
 
-        op1 = OperationRecord(
-            op_id="op_1",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/f1.txt",
-            dst_path="C:/dst/f1.txt",
-            file_size=len(content1),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(content1),
-            created_at="2026-11-10T01:00:00Z",
-        )
-        op2 = OperationRecord(
-            op_id="op_2",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/f2.txt",
-            dst_path="C:/dst/f2.txt",
-            file_size=len(content2),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(content2),
-            created_at="2026-11-10T01:05:00Z",
-        )
-        mgr.repo.create_operation(op1)
-        mgr.repo.create_operation(op2)
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
+    assert summary.total_operations == 2
+    assert summary.reverted_count == 2
+    assert summary.skipped_count == 0
 
-        summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
-        assert summary.total_operations == 2
-        assert summary.reverted_count == 2
-        assert summary.skipped_count == 0
+    # Files must be moved back to C:/src/
+    assert platform.nodes["c:\\src\\f1.txt"].content == content1
+    assert platform.nodes["c:\\src\\f2.txt"].content == content2
 
-        # Files must be moved back to C:/src/
-        assert "c:\\src\\f1.txt" in platform.nodes
-        assert platform.nodes["c:\\src\\f1.txt"].content == content1
-        assert "c:\\src\\f2.txt" in platform.nodes
-        assert platform.nodes["c:\\src\\f2.txt"].content == content2
+    # Destinations must no longer exist
+    assert "c:\\dst\\f1.txt" not in platform.nodes
+    assert "c:\\dst\\f2.txt" not in platform.nodes
 
-        # Destinations must no longer exist
-        assert "c:\\dst\\f1.txt" not in platform.nodes
-        assert "c:\\dst\\f2.txt" not in platform.nodes
+    # Database state updated
+    for op_id in op_ids:
+        assert mgr.repo.get_operation(op_id).state == "ROLLED_BACK"
 
-        # Database state updated
-        assert mgr.repo.get_operation("op_1").state == "ROLLED_BACK"
-        assert mgr.repo.get_operation("op_2").state == "ROLLED_BACK"
+    # Rollback log record verified
+    logs = mgr.repo.list_rollback_logs()
+    assert len(logs) == 1
+    assert logs[0].target_value == "tx_1"
+    assert logs[0].ops_reverted == 2
+    assert logs[0].status == "success"
 
-        # Rollback log record verified
-        logs = mgr.repo.list_rollback_logs()
-        assert len(logs) == 1
-        assert logs[0].target_value == "tx_1"
-        assert logs[0].ops_reverted == 2
-        assert logs[0].status == "success"
-    finally:
-        conn.close()
+    # The returns are journaled as new COMMITTED moves under an rb_run_* run
+    rb_ops = [o for o in mgr.repo.list_operations_by_run(summary_run_id(journal)) if o.state == "COMMITTED"]
+    assert len(rb_ops) == 2
+
+
+def summary_run_id(journal: JournalConnection) -> str:
+    row = journal.fetchone("SELECT run_id FROM runs WHERE run_id LIKE 'rb_run_%'")
+    assert row is not None
+    return str(row[0])
 
 
 @pytest.mark.unit
-def test_rollback_run_scope_lifo_order(tmp_path: Path) -> None:
-    """Verifies rollback by --run reverses in strict LIFO order."""
-    platform = FakePlatform()
-    # Simulate a file chain: f1 moved to f2, then f2 moved to f3!
-    # LIFO must revert f2 -> f3 first, then f1 -> f2!
+def test_rollback_run_scope_lifo_order(journal: JournalConnection, tmp_path: Path) -> None:
+    """Verifies rollback by --run reverses in strict LIFO order (chain A -> B -> C -> D, real files)."""
     content = b"Chained File Content"
-    platform.add_file("C:/step2/file.txt", content)
+    a = tmp_path / "a" / "file.txt"
+    a.parent.mkdir()
+    a.write_bytes(content)
+    b, c, d = (tmp_path / n / "file.txt" for n in "bcd")
 
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn, platform_inst=platform)
-        mgr.repo.create_run(RunRecord(run_id="run_chain", job_name="chain"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_chain", run_id="run_chain"))
+    platform = get_platform()
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, a, b, run_id="run_chain", tx_id="tx_chain")
+    forward_move(mgr.repo, platform, b, c, run_id="run_chain", tx_id="tx_chain")
+    forward_move(mgr.repo, platform, c, d, run_id="run_chain", tx_id="tx_chain")
 
-        op1 = OperationRecord(
-            op_id="op_chain_1",
-            tx_id="tx_chain",
-            run_id="run_chain",
-            src_path="C:/orig/file.txt",
-            dst_path="C:/step1/file.txt",
-            file_size=len(content),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(content),
-            created_at="2026-11-10T01:00:00Z",
-        )
-        op2 = OperationRecord(
-            op_id="op_chain_2",
-            tx_id="tx_chain",
-            run_id="run_chain",
-            src_path="C:/step1/file.txt",
-            dst_path="C:/step2/file.txt",
-            file_size=len(content),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(content),
-            created_at="2026-11-10T01:10:00Z",
-        )
-        mgr.repo.create_operation(op1)
-        mgr.repo.create_operation(op2)
+    summary = mgr.rollback(scope=RollbackTarget.RUN, target_value="run_chain")
+    assert summary.reverted_count == 3
+    assert [r.status for r in summary.results] == ["ROLLED_BACK"] * 3
 
-        summary = mgr.rollback(scope=RollbackTarget.RUN, target_value="run_chain")
-        assert summary.reverted_count == 2
-
-        # First op2 reverted step2 -> step1, then op1 reverted step1 -> orig!
-        assert "c:\\orig\\file.txt" in platform.nodes
-        assert platform.nodes["c:\\orig\\file.txt"].content == content
-        assert "c:\\step1\\file.txt" not in platform.nodes
-        assert "c:\\step2\\file.txt" not in platform.nodes
-    finally:
-        conn.close()
+    # d -> c, then c -> b, then b -> a
+    assert a.read_bytes() == content
+    assert not b.exists() and not c.exists() and not d.exists()
 
 
 @pytest.mark.unit
-def test_rollback_user_modified_collision_protection(tmp_path: Path) -> None:
+def test_rollback_user_modified_collision_protection(journal: JournalConnection) -> None:
     """Verifies that user-modified files at destination are not overwritten without relocate_modified."""
     platform = FakePlatform()
-    orig_content = b"Original Content"
     user_edited = b"User Edited Modifications"
-    # Destination has user modified content
-    platform.add_file("C:/dst/report.docx", user_edited)
+    platform.add_file("C:/src/report.docx", b"Original Content")
 
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn, platform_inst=platform)
-        mgr.repo.create_run(RunRecord(run_id="run_1"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_1", run_id="run_1"))
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, "C:/src/report.docx", "C:/dst/report.docx")
+    # The user edits the moved file: new size and new mtime.
+    node = platform.nodes["c:\\dst\\report.docx"]
+    node.content = user_edited
+    node.mtime_ns += 5_000_000_000
 
-        op = OperationRecord(
-            op_id="op_mod",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/report.docx",
-            dst_path="C:/dst/report.docx",
-            file_size=len(orig_content),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(orig_content),
-        )
-        mgr.repo.create_operation(op)
+    # Without relocate_modified: must skip and protect user changes!
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1", relocate_modified=False)
+    assert summary.skipped_count == 1
+    assert summary.reverted_count == 0
+    assert summary.results[0].status == "SKIPPED_MODIFIED"
 
-        # Without relocate_modified: must skip and protect user changes!
-        summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1", relocate_modified=False)
-        assert summary.skipped_count == 1
-        assert summary.reverted_count == 0
-        assert summary.results[0].status == "SKIPPED_MODIFIED"
+    # Destination must retain user edits untouched!
+    assert platform.nodes["c:\\dst\\report.docx"].content == user_edited
+    assert "c:\\src\\report.docx" not in platform.nodes
 
-        # Destination must retain user edits untouched!
-        assert platform.nodes["c:\\dst\\report.docx"].content == user_edited
-        assert "c:\\src\\report.docx" not in platform.nodes
-
-        # Now test with relocate_modified=True: user edited version is relocated
-        summary2 = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1", relocate_modified=True)
-        assert summary2.reverted_count == 1
-        assert "c:\\src\\report.docx" in platform.nodes
-        assert platform.nodes["c:\\src\\report.docx"].content == user_edited
-    finally:
-        conn.close()
+    # Now test with relocate_modified=True: user edited version is relocated
+    summary2 = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1", relocate_modified=True)
+    assert summary2.reverted_count == 1
+    assert platform.nodes["c:\\src\\report.docx"].content == user_edited
+    assert "c:\\dst\\report.docx" not in platform.nodes
 
 
 @pytest.mark.unit
-def test_rollback_source_occupied_renames_without_overwrite(tmp_path: Path) -> None:
+def test_rollback_same_size_edit_with_new_mtime_counts_as_modified(journal: JournalConnection) -> None:
+    """Size alone is not enough: an edit that keeps the size but changes the mtime is detected."""
+    platform = FakePlatform()
+    platform.add_file("C:/src/a.txt", b"AAAA")
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, "C:/src/a.txt", "C:/dst/a.txt")
+    node = platform.nodes["c:\\dst\\a.txt"]
+    node.content = b"BBBB"
+    node.mtime_ns += 5_000_000_000
+
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
+
+    assert summary.results[0].status == "SKIPPED_MODIFIED"
+    assert platform.nodes["c:\\dst\\a.txt"].content == b"BBBB"
+
+
+@pytest.mark.unit
+def test_rollback_replaced_file_with_different_file_id_counts_as_modified(journal: JournalConnection) -> None:
+    """A different file with identical size and mtime at dst is still not the moved file."""
+    platform = FakePlatform()
+    platform.add_file("C:/src/a.txt", b"AAAA")
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, "C:/src/a.txt", "C:/dst/a.txt")
+    platform.nodes["c:\\dst\\a.txt"].file_index += 777
+
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
+
+    assert summary.results[0].status == "SKIPPED_MODIFIED"
+    assert "c:\\src\\a.txt" not in platform.nodes
+
+
+@pytest.mark.unit
+def test_rollback_source_occupied_renames_without_overwrite(journal: JournalConnection) -> None:
     """Invariant I2: If original source path is now occupied, restores to 'name (restored 1).ext'."""
     platform = FakePlatform()
     content_to_restore = b"File being rolled back"
     foreign_file_at_src = b"New file occupying src"
+    platform.add_file("C:/src/photo.jpg", content_to_restore)
 
-    platform.add_file("C:/dst/photo.jpg", content_to_restore)
-    # Original src path is now occupied!
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, "C:/src/photo.jpg", "C:/dst/photo.jpg")
+    # Original src path is now occupied by a new file!
     platform.add_file("C:/src/photo.jpg", foreign_file_at_src)
 
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn, platform_inst=platform)
-        mgr.repo.create_run(RunRecord(run_id="run_1"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_1", run_id="run_1"))
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
+    assert summary.reverted_count == 1
+    res = summary.results[0]
+    assert res.collision_renamed
+    assert res.restored_to.name == "photo (restored 1).jpg"
 
-        op = OperationRecord(
-            op_id="op_coll",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/photo.jpg",
-            dst_path="C:/dst/photo.jpg",
-            file_size=len(content_to_restore),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(content_to_restore),
-        )
-        mgr.repo.create_operation(op)
-
-        summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
-        assert summary.reverted_count == 1
-        res = summary.results[0]
-        assert res.collision_renamed
-        assert res.restored_to.name == "photo (restored 1).jpg"
-
-        # Both the occupying file and restored file must exist with correct content
-        assert platform.nodes["c:\\src\\photo.jpg"].content == foreign_file_at_src
-        restored_key = platform._normalize_key(res.restored_to)
-        assert platform.nodes[restored_key].content == content_to_restore
-    finally:
-        conn.close()
+    # Both the occupying file and restored file must exist with correct content
+    assert platform.nodes["c:\\src\\photo.jpg"].content == foreign_file_at_src
+    assert platform.nodes[platform._normalize_key(res.restored_to)].content == content_to_restore
+    assert "c:\\dst\\photo.jpg" not in platform.nodes
 
 
 @pytest.mark.unit
-def test_rollback_cross_volume_fast_quarantine_restore(tmp_path: Path) -> None:
-    """Verifies fast cross-volume rollback restores directly from source quarantine."""
+def test_rollback_cross_volume_rows_from_older_versions_are_skipped_unsafe(journal: JournalConnection) -> None:
+    """Rows of the removed cross-volume protocol are never moved by rollback."""
     platform = FakePlatform()
     content = b"Cross volume payload"
     platform.add_file("D:/dst/archive.zip", content)
 
-    # Intact source quarantine copy on C:
-    q_path = Path("C:/src/.kempt_quarantine/run_cross/op_q_archive.zip")
-    platform.add_file(q_path, content)
-
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn, platform_inst=platform)
-        mgr.repo.create_run(RunRecord(run_id="run_cross"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_cross", run_id="run_cross"))
-
-        op = OperationRecord(
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    mgr.repo.create_run(RunRecord(run_id="run_cross"))
+    mgr.repo.create_transaction(TransactionRecord(tx_id="tx_cross", run_id="run_cross"))
+    mgr.repo.create_operation(
+        OperationRecord(
             op_id="op_q",
             tx_id="tx_cross",
             run_id="run_cross",
@@ -272,185 +218,110 @@ def test_rollback_cross_volume_fast_quarantine_restore(tmp_path: Path) -> None:
             src_mtime=100.0,
             state=OpState.COMMITTED.value,
             is_cross_volume=True,
-            hash_blake3=hash_bytes_blake3(content),
         )
-        mgr.repo.create_operation(op)
+    )
 
-        summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_cross")
-        assert summary.reverted_count == 1
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_cross")
 
-        # File restored at C:/src/archive.zip
-        assert "c:\\src\\archive.zip" in platform.nodes
-        assert platform.nodes["c:\\src\\archive.zip"].content == content
-
-        # Quarantine copy and D: destination copy removed
-        assert platform._normalize_key(q_path) not in platform.nodes
-        assert "d:\\dst\\archive.zip" not in platform.nodes
-    finally:
-        conn.close()
+    assert summary.reverted_count == 0
+    assert summary.results[0].status == "SKIPPED_UNSAFE"
+    assert platform.nodes["d:\\dst\\archive.zip"].content == content
+    assert "c:\\src\\archive.zip" not in platform.nodes
+    assert mgr.repo.get_operation("op_q").state == OpState.COMMITTED.value
 
 
 @pytest.mark.unit
-def test_rollback_file_and_since_scopes(tmp_path: Path) -> None:
+def test_rollback_fails_closed_when_rollback_run_cannot_be_written(
+    journal: JournalConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the rollback run cannot be journaled, nothing is moved and the error propagates."""
+    platform = FakePlatform()
+    platform.add_file("C:/src/a.txt", b"AAAA")
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, "C:/src/a.txt", "C:/dst/a.txt")
+
+    def broken(_run: object) -> None:
+        raise OSError("journal unavailable")
+
+    monkeypatch.setattr(mgr.repo, "create_run", broken)
+    with pytest.raises(OSError, match="journal unavailable"):
+        mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
+
+    assert "c:\\dst\\a.txt" in platform.nodes
+    assert "c:\\src\\a.txt" not in platform.nodes
+
+
+@pytest.mark.unit
+def test_rollback_file_and_since_scopes(journal: JournalConnection) -> None:
     """Tests --file and --since rollback filtering."""
     platform = FakePlatform()
     content_a = b"File A content"
     content_b = b"File B content"
-    platform.add_file("C:/dst/a.txt", content_a)
-    platform.add_file("C:/dst/b.txt", content_b)
+    platform.add_file("C:/src/a.txt", content_a)
+    platform.add_file("C:/src/b.txt", content_b)
 
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn, platform_inst=platform)
-        mgr.repo.create_run(RunRecord(run_id="run_1"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_1", run_id="run_1"))
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, "C:/src/a.txt", "C:/dst/a.txt")
+    boundary = utc_now_iso()
+    forward_move(mgr.repo, platform, "C:/src/b.txt", "C:/dst/b.txt")
 
-        op_a = OperationRecord(
-            op_id="op_a",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/a.txt",
-            dst_path="C:/dst/a.txt",
-            file_size=len(content_a),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(content_a),
-            created_at="2026-11-10T01:00:00Z",
-        )
-        op_b = OperationRecord(
-            op_id="op_b",
-            tx_id="tx_1",
-            run_id="run_1",
-            src_path="C:/src/b.txt",
-            dst_path="C:/dst/b.txt",
-            file_size=len(content_b),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(content_b),
-            created_at="2026-11-10T02:00:00Z",
-        )
-        mgr.repo.create_operation(op_a)
-        mgr.repo.create_operation(op_b)
+    # 1. Rollback specific file only: C:/dst/a.txt
+    summary_file = mgr.rollback(scope=RollbackTarget.FILE, target_value="C:/dst/a.txt")
+    assert summary_file.reverted_count == 1
+    assert platform.nodes["c:\\src\\a.txt"].content == content_a
+    assert "c:\\dst\\a.txt" not in platform.nodes
+    assert "c:\\dst\\b.txt" in platform.nodes  # File B not affected
 
-        # 1. Rollback specific file only: C:/dst/a.txt
-        summary_file = mgr.rollback(scope=RollbackTarget.FILE, target_value="C:/dst/a.txt")
-        assert summary_file.reverted_count == 1
-        assert "c:\\src\\a.txt" in platform.nodes
-        assert "c:\\dst\\a.txt" not in platform.nodes
-        assert "c:\\dst\\b.txt" in platform.nodes  # File B not affected
-
-        # 2. Rollback since timestamp 01:30:00: should target File B only
-        summary_since = mgr.rollback(scope=RollbackTarget.SINCE, target_value="2026-11-10T01:30:00Z")
-        assert summary_since.reverted_count == 1
-        assert summary_since.results[0].op_id == "op_b"
-        assert "c:\\src\\b.txt" in platform.nodes
-        assert "c:\\dst\\b.txt" not in platform.nodes
-    finally:
-        conn.close()
+    # 2. Rollback since the boundary timestamp: should target File B only
+    summary_since = mgr.rollback(scope=RollbackTarget.SINCE, target_value=boundary)
+    assert summary_since.reverted_count == 1
+    assert summary_since.results[0].original_dst == Path("C:/dst/b.txt")
+    assert platform.nodes["c:\\src\\b.txt"].content == content_b
+    assert "c:\\dst\\b.txt" not in platform.nodes
 
 
 @pytest.mark.unit
-def test_rollback_cross_volume_user_modified_relocate_preserves_edits(tmp_path: Path) -> None:
-    """Regression: Cross-volume rollback with user modifications and relocate_modified=True preserves user edits."""
-    platform = FakePlatform()
-    orig_content = b"Original Data Snapshot"
-    user_edits = b"User External Modifications - MUST NOT BE DESTROYED"
-
-    # Destination on D: holds user modifications
-    platform.add_file("D:/dst/report.docx", user_edits)
-
-    # Quarantine on C: holds original pre-move snapshot
-    q_path = Path("C:/src/.kempt_quarantine/run_cross/op_cross_report.docx")
-    platform.add_file(q_path, orig_content)
-
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn, platform_inst=platform)
-        mgr.repo.create_run(RunRecord(run_id="run_cross", job_name="cross_job"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_cross", run_id="run_cross", status=TxStatus.COMMITTED))
-
-        op = OperationRecord(
-            op_id="op_cross",
-            tx_id="tx_cross",
-            run_id="run_cross",
-            src_path="C:/src/report.docx",
-            dst_path="D:/dst/report.docx",
-            file_size=len(orig_content),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            is_cross_volume=True,
-            hash_blake3=hash_bytes_blake3(orig_content),
-            created_at="2026-11-10T01:00:00Z",
-        )
-        mgr.repo.create_operation(op)
-
-        # Execute rollback with relocate_modified=True
-        summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_cross", relocate_modified=True)
-
-        assert summary.reverted_count == 1
-        assert summary.results[0].status == "ROLLED_BACK"
-
-        # The USER-MODIFIED version from D: must be relocated back to C:/src/report.docx
-        assert "c:\\src\\report.docx" in platform.nodes
-        assert platform.nodes["c:\\src\\report.docx"].content == user_edits
-
-        # D: copy must have been safely purged
-        assert "d:\\dst\\report.docx" not in platform.nodes
-
-        # Quarantine copy on C: must remain intact (not purged)
-        q_norm = platform._normalize_key(q_path)
-        assert q_norm in platform.nodes
-        assert platform.nodes[q_norm].content == orig_content
-    finally:
-        conn.close()
-
-
-@pytest.mark.unit
-def test_rollback_empty_directory_cleanup_spec_8_5(tmp_path: Path) -> None:
-    """Regression: empty created directories removed non-recursively on rollback."""
-    # Test on real filesystem
-    target_dir = tmp_path / "created_dir"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    moved_file = target_dir / "item.txt"
-    content = b"Rollback empty dir payload"
-    moved_file.write_bytes(content)
-
+def test_rollback_empty_directory_cleanup_spec_8_5(journal: JournalConnection, tmp_path: Path) -> None:
+    """Regression: empty created directories removed non-recursively on rollback (real filesystem)."""
     src_file = tmp_path / "original_src" / "item.txt"
-    src_file.parent.mkdir(parents=True, exist_ok=True)
+    src_file.parent.mkdir(parents=True)
+    content = b"Rollback empty dir payload"
+    src_file.write_bytes(content)
+    moved_file = tmp_path / "created_dir" / "item.txt"
 
-    db = tmp_path / "journal.db"
-    conn = open_journal(db_path=db, auto_migrate=True)
-    try:
-        mgr = RollbackManager(repository=conn)
-        mgr.repo.create_run(RunRecord(run_id="run_dir", job_name="dir_job"))
-        mgr.repo.create_transaction(TransactionRecord(tx_id="tx_dir", run_id="run_dir"))
+    platform = get_platform()
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, src_file, moved_file, run_id="run_dir", tx_id="tx_dir")
+    assert moved_file.exists()
 
-        op = OperationRecord(
-            op_id="op_dir_1",
-            tx_id="tx_dir",
-            run_id="run_dir",
-            src_path=str(src_file),
-            dst_path=str(moved_file),
-            file_size=len(content),
-            src_mtime=100.0,
-            state=OpState.COMMITTED.value,
-            is_cross_volume=False,
-            hash_blake3=hash_bytes_blake3(content),
-            created_at="2026-11-10T01:00:00Z",
-        )
-        mgr.repo.create_operation(op)
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_dir")
+    assert summary.reverted_count == 1
+    assert src_file.read_bytes() == content
+    assert not moved_file.exists()
 
-        summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_dir")
-        assert summary.reverted_count == 1
-        assert src_file.exists()
-        assert not moved_file.exists()
+    # created_dir is now empty, so it must be cleaned up
+    assert not moved_file.parent.exists()
 
-        # created_dir is now empty, so it must be cleaned up
-        assert not target_dir.exists()
-    finally:
-        conn.close()
+
+@pytest.mark.unit
+def test_rollback_keeps_directory_that_still_holds_files(journal: JournalConnection, tmp_path: Path) -> None:
+    """The cleanup after a rollback never removes a folder that still contains something."""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "a.txt").write_bytes(b"a")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "other.txt").write_bytes(b"not moved by kempt")
+
+    platform = get_platform()
+    mgr = RollbackManager(repository=journal, platform_inst=platform)
+    forward_move(mgr.repo, platform, src_dir / "a.txt", out_dir / "a.txt")
+
+    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_1")
+
+    assert summary.reverted_count == 1
+    assert (out_dir / "other.txt").read_bytes() == b"not moved by kempt"
+    assert (src_dir / "a.txt").exists()
 
 
 @pytest.mark.unit
@@ -475,7 +346,6 @@ def test_rollback_windows_case_insensitive_lookup(tmp_path: Path) -> None:
             file_size=4,
             src_mtime=100.0,
             state=OpState.COMMITTED.value,
-            hash_blake3=hash_bytes_blake3(b"Data"),
             created_at="2026-11-10T01:00:00Z",
         )
         mgr.repo.create_operation(op)

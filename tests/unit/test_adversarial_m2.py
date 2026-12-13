@@ -1,7 +1,7 @@
 """Fault-injection and invariant tests for the transaction engine.
 
 Covers:
-1. Boundary fault injection B0-B6 (cross-volume and intra-volume) on real OS disk and mock platform.
+1. Crash recovery of interrupted intra-volume moves on the real OS disk and the mock platform.
 2. Invariants I2 & I4: Non-overwrite destination checks and race condition immunity.
 3. Invariant I5 & restored naming: User modification protection, multi-level LIFO chains, and cascading collision increments.
 4. Invariant I1: AST deletion confinement and PurgeSecurityViolation enforcement.
@@ -10,9 +10,11 @@ Covers:
 from __future__ import annotations
 
 import ast
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from tx_helpers import forward_move
 
 from kempt.core.db import JournalRepository, open_journal
 from kempt.core.models.records import (
@@ -23,14 +25,12 @@ from kempt.core.models.records import (
     TransactionRecord,
     TxStatus,
 )
-from kempt.core.tx.engine import (
-    DestinationExistsError,
-    TransactionEngine,
-)
+from kempt.core.tx.engine import TransactionEngine
+from kempt.core.tx.errors import DestinationExistsError, JournalUpdateError
 from kempt.core.tx.purge import PurgeManager, PurgeSecurityViolation
 from kempt.core.tx.recovery import CrashRecoveryEngine, RecoveryDecision
 from kempt.core.tx.rollback import RollbackManager
-from kempt.core.utils.hashing import hash_bytes_blake3, hash_file_blake3
+from kempt.platform import get_platform
 from kempt.platform.base import AlreadyExistsError
 from kempt.platform.fake import FakePlatform
 
@@ -47,175 +47,107 @@ def _init_repo(db_path: Path, run_id: str = "run_adv", tx_id: str = "tx_adv") ->
 
 
 # =============================================================================
-# Suite 1: Boundary Fault Injection B0-B6 & Intra-Volume Matrix
+# Suite 1: Crash Recovery Matrix
 # =============================================================================
 
 @pytest.mark.unit
-def test_adversarial_b0_to_b6_mixed_batch_recovery(tmp_path: Path) -> None:
-    """Stress test: 20 simultaneous operations crashed across boundaries B0-B6 in a single transaction.
+def test_adversarial_mixed_batch_recovery(tmp_path: Path) -> None:
+    """Stress test: 20 operations interrupted at different points in a single transaction.
 
-    Verifies that CrashRecoveryEngine resolves all 20 operations deterministically
-    with zero byte loss, no staging leaks, and consistent journal states.
+    Verifies that CrashRecoveryEngine resolves every operation deterministically from the
+    journal alone, never touches a file, and leaves no unfinished rows behind.
     """
     platform = FakePlatform()
     repo = _init_repo(tmp_path / "journal.db", run_id="run_batch", tx_id="tx_batch")
 
     expected_outcomes: dict[str, str] = {}
-    content_map: dict[str, bytes] = {}
 
-    for i in range(21):
+    for i in range(20):
         op_id = f"op_batch_{i}"
         src_path = f"C:/data/file_{i}.bin"
-        dst_path = f"D:/target/file_{i}.bin"
-        staging_path = f"D:/target/.kempt_staging_batch_{i}.tmp"
+        dst_path = f"C:/target/file_{i}.bin"
         content = f"Batch Content {i} - {'X' * 500}".encode()
-        h = hash_bytes_blake3(content)
-        content_map[op_id] = content
+        file_id: str | None = None
+        kind = i % 5
 
-        platform.add_file(src_path, content)
-        b_type = i % 7
-
-        if b_type == 0:
-            # B0: PREPARED, no staging
-            op = OperationRecord(
-                op_id=op_id, tx_id="tx_batch", run_id="run_batch",
-                src_path=src_path, dst_path=dst_path, staging_path=staging_path,
-                file_size=len(content), src_mtime=100.0, state=OpState.PREPARED.value,
-                is_cross_volume=True, hash_blake3=h,
-            )
-            expected_outcomes[op_id] = "ABORTED"
-        elif b_type == 1:
-            # B1: COPYING, partial staging
-            platform.add_file(staging_path, content[:100])
-            op = OperationRecord(
-                op_id=op_id, tx_id="tx_batch", run_id="run_batch",
-                src_path=src_path, dst_path=dst_path, staging_path=staging_path,
-                file_size=len(content), src_mtime=100.0, state=OpState.COPYING.value,
-                is_cross_volume=True, hash_blake3=h,
-            )
-            expected_outcomes[op_id] = "ABORTED"
-        elif b_type == 2:
-            # B2: COPYING on disk full staging, but crashed before COPIED logged
-            platform.add_file(staging_path, content)
-            op = OperationRecord(
-                op_id=op_id, tx_id="tx_batch", run_id="run_batch",
-                src_path=src_path, dst_path=dst_path, staging_path=staging_path,
-                file_size=len(content), src_mtime=100.0, state=OpState.COPYING.value,
-                is_cross_volume=True, hash_blake3=h,
-            )
-            expected_outcomes[op_id] = "ABORTED"
-        elif b_type == 3:
-            # B3: COPIED logged, valid staging
-            platform.add_file(staging_path, content)
-            op = OperationRecord(
-                op_id=op_id, tx_id="tx_batch", run_id="run_batch",
-                src_path=src_path, dst_path=dst_path, staging_path=staging_path,
-                file_size=len(content), src_mtime=100.0, state=OpState.COPIED.value,
-                is_cross_volume=True, hash_blake3=h,
-            )
-            expected_outcomes[op_id] = "COMMITTED"
-        elif b_type == 4:
-            # B4: COPIED logged, but staging corrupt
-            platform.add_file(staging_path, b"CORRUPTED BYTES")
-            op = OperationRecord(
-                op_id=op_id, tx_id="tx_batch", run_id="run_batch",
-                src_path=src_path, dst_path=dst_path, staging_path=staging_path,
-                file_size=len(content), src_mtime=100.0, state=OpState.COPIED.value,
-                is_cross_volume=True, hash_blake3=h,
-            )
-            expected_outcomes[op_id] = "ABORTED"
-        elif b_type == 5:
-            # B5: VERIFIED logged, staging intact
-            platform.add_file(staging_path, content)
-            op = OperationRecord(
-                op_id=op_id, tx_id="tx_batch", run_id="run_batch",
-                src_path=src_path, dst_path=dst_path, staging_path=staging_path,
-                file_size=len(content), src_mtime=100.0, state=OpState.VERIFIED.value,
-                is_cross_volume=True, hash_blake3=h,
-            )
-            expected_outcomes[op_id] = "COMMITTED"
-        else:
-            # B6: VERIFIED logged, staging already renamed to dst on disk
+        if kind == 0:  # crashed before the move: source only
+            platform.add_file(src_path, content)
+            expected = "ABORTED"
+        elif kind == 1:  # moved, COMMITTED lost: file id proves identity
             platform.add_file(dst_path, content)
-            op = OperationRecord(
+            file_id = str(platform.get_file_id(Path(dst_path)))
+            expected = "COMMITTED"
+        elif kind == 2:  # both present
+            platform.add_file(src_path, content)
+            platform.add_file(dst_path, b"someone else")
+            expected = "CONFLICT"
+        elif kind == 3:  # destination present but not provably the moved file
+            platform.add_file(dst_path, content)
+            file_id = "not:this"
+            expected = "CONFLICT"
+        else:  # nothing left
+            expected = "DESYNC"
+
+        repo.create_operation(
+            OperationRecord(
                 op_id=op_id, tx_id="tx_batch", run_id="run_batch",
-                src_path=src_path, dst_path=dst_path, staging_path=staging_path,
-                file_size=len(content), src_mtime=100.0, state=OpState.VERIFIED.value,
-                is_cross_volume=True, hash_blake3=h,
+                src_path=src_path, dst_path=dst_path,
+                file_size=len(content), src_mtime=100.0, src_file_id=file_id,
+                state=OpState.PREPARED.value,
             )
-            expected_outcomes[op_id] = "COMMITTED"
+        )
+        expected_outcomes[op_id] = expected
+    snapshot = {k: bytes(n.content) for k, n in platform.nodes.items()}
 
-        repo.create_operation(op)
+    report = CrashRecoveryEngine(repository=repo, platform_inst=platform).recover()
 
-    recovery = CrashRecoveryEngine(repository=repo, platform_inst=platform)
-    report = recovery.recover()
-
-    assert report.recovered_count == 21
+    assert report.recovered_count == 20
     assert len(repo.list_active_operations()) == 0
-
-    for i in range(21):
-        op_id = f"op_batch_{i}"
-        expected_state = expected_outcomes[op_id]
+    for op_id, expected_state in expected_outcomes.items():
         rec = repo.get_operation(op_id)
         assert rec is not None
         assert rec.state == expected_state, f"{op_id} expected {expected_state}, got {rec.state}"
-
-        # No staging files must survive in any node
-        staging_key = platform._normalize_key(f"D:/target/.kempt_staging_batch_{i}.tmp")
-        assert staging_key not in platform.nodes
-
-        # Data integrity check
-        if expected_state == "COMMITTED":
-            dst_key = platform._normalize_key(f"D:/target/file_{i}.bin")
-            assert dst_key in platform.nodes
-            assert platform.nodes[dst_key].content == content_map[op_id]
-        elif expected_state == "ABORTED":
-            src_key = platform._normalize_key(f"C:/data/file_{i}.bin")
-            assert src_key in platform.nodes
-            assert platform.nodes[src_key].content == content_map[op_id]
+    # Recovery is journal-only: the set of files and their bytes are unchanged
+    assert {k: bytes(n.content) for k, n in platform.nodes.items()} == snapshot
 
 
 @pytest.mark.unit
 def test_adversarial_real_filesystem_crash_recovery(tmp_path: Path) -> None:
-    """Tests crash recovery with the real Win32 filesystem and live SQLite journal."""
+    """Crash after the rename but before COMMITTED, on the real Win32 filesystem and a live SQLite journal."""
     src_dir = tmp_path / "src"
     dst_dir = tmp_path / "dst"
     src_dir.mkdir()
-    dst_dir.mkdir()
-
     src_file = src_dir / "crash_real.bin"
     content = b"Live Real Disk Byte Sequence" * 1024
     src_file.write_bytes(content)
-    h = hash_file_blake3(src_file)
-
-    staging = dst_dir / ".kempt_staging_real.tmp"
-    staging.write_bytes(content)
 
     repo = _init_repo(tmp_path / "journal.db", run_id="run_real", tx_id="tx_real")
-    op = OperationRecord(
-        op_id="op_real_b3",
-        tx_id="tx_real",
-        run_id="run_real",
-        src_path=str(src_file),
-        dst_path=str(dst_dir / "crash_real.bin"),
-        staging_path=str(staging),
-        file_size=len(content),
-        src_mtime=src_file.stat().st_mtime,
-        state=OpState.COPIED.value,
-        is_cross_volume=True,
-        hash_blake3=h,
-    )
-    repo.create_operation(op)
+    engine = TransactionEngine(repository=repo)
+    real_update = repo.update_operation_state
 
-    recovery = CrashRecoveryEngine(repository=repo)
-    report = recovery.recover()
+    def crash_on_commit(op_id: str, state: object, **kwargs: object) -> None:
+        if state == OpState.COMMITTED:
+            raise OSError("process killed")
+        real_update(op_id, state, **kwargs)  # type: ignore[arg-type]
+
+    repo.update_operation_state = crash_on_commit  # type: ignore[method-assign]
+    with pytest.raises(JournalUpdateError):
+        engine.execute_move(src_file, dst_dir / "crash_real.bin", "tx_real", "run_real")
+    repo.update_operation_state = real_update  # type: ignore[method-assign]
+    assert not src_file.exists()
+    assert repo.list_operations_by_tx("tx_real")[0].state == "PREPARED"
+
+    report = CrashRecoveryEngine(repository=repo).recover()
 
     assert report.recovered_count == 1
     assert report.actions[0].decision == RecoveryDecision.ROLL_FORWARD
-    assert (dst_dir / "crash_real.bin").exists()
     assert (dst_dir / "crash_real.bin").read_bytes() == content
-    assert not staging.exists()
-    assert repo.get_operation("op_real_b3").state == "COMMITTED"
+    assert repo.list_operations_by_tx("tx_real")[0].state == "COMMITTED"
+
+    # The recovered move is reversible
+    summary = RollbackManager(repository=repo).rollback(scope=RollbackTarget.TX, target_value="tx_real")
+    assert summary.reverted_count == 1
+    assert src_file.read_bytes() == content
 
 
 @pytest.mark.unit
@@ -296,7 +228,6 @@ def test_adversarial_destination_exists_rejected_without_overwriting(tmp_path: P
     run = engine.begin_run(job_name="overwrite_test", acquire_mutex=False)
     tx = engine.begin_transaction(run.run_id)
 
-    # Intra-volume move attempt to existing destination
     with pytest.raises(DestinationExistsError, match="Destination already exists"):
         engine.execute_move(
             src="C:/src/target.doc",
@@ -310,18 +241,8 @@ def test_adversarial_destination_exists_rejected_without_overwriting(tmp_path: P
     assert platform.nodes["c:\\dst\\target.doc"].mtime_ns == orig_mtime
     # Verify source is intact
     assert platform.nodes["c:\\src\\target.doc"].content == src_content
-
-    # Cross-volume move attempt to existing destination
-    platform.add_file("D:/cross/target.doc", dst_content)
-    with pytest.raises(DestinationExistsError, match="Destination already exists"):
-        engine.execute_move(
-            src="C:/src/target.doc",
-            dst="D:/cross/target.doc",
-            tx_id=tx.tx_id,
-            run_id=run.run_id,
-        )
-
-    assert platform.nodes["d:\\cross\\target.doc"].content == dst_content
+    # The check happens before journaling: no row, in particular no ABORTED one
+    assert repo.list_operations_by_tx(tx.tx_id) == []
 
 
 @pytest.mark.unit
@@ -375,24 +296,14 @@ def test_adversarial_rollback_user_modified_protection(tmp_path: Path) -> None:
     - User content retains integrity.
     """
     platform = FakePlatform()
-    orig_content = b"Original Content Pre-Move"
     user_edited_content = b"User External Modifications - CRITICAL DATA"
-
-    platform.add_file("C:/dst/document.pdf", user_edited_content)
+    platform.add_file("C:/src/document.pdf", b"Original Content Pre-Move")
 
     repo = _init_repo(tmp_path / "journal.db", run_id="run_mod", tx_id="tx_mod")
-    op = OperationRecord(
-        op_id="op_mod_1",
-        tx_id="tx_mod",
-        run_id="run_mod",
-        src_path="C:/src/document.pdf",
-        dst_path="C:/dst/document.pdf",
-        file_size=len(orig_content),
-        src_mtime=100.0,
-        state=OpState.COMMITTED.value,
-        hash_blake3=hash_bytes_blake3(orig_content),
-    )
-    repo.create_operation(op)
+    forward_move(repo, platform, "C:/src/document.pdf", "C:/dst/document.pdf", run_id="run_mod", tx_id="tx_mod")
+    node = platform.nodes["c:\\dst\\document.pdf"]
+    node.content = user_edited_content
+    node.mtime_ns += 5_000_000_000
 
     mgr = RollbackManager(repository=repo, platform_inst=platform)
 
@@ -422,25 +333,14 @@ def test_adversarial_rollback_cascading_collision_naming(tmp_path: Path) -> None
     f_r2 = b"Foreign File At Restored 2"
     f_r3 = b"Foreign File At Restored 3"
 
-    platform.add_file("C:/dst/data.csv", restoring_content)
+    platform.add_file("C:/src/data.csv", restoring_content)
+
+    repo = _init_repo(tmp_path / "journal.db", run_id="run_casc", tx_id="tx_casc")
+    forward_move(repo, platform, "C:/src/data.csv", "C:/dst/data.csv", run_id="run_casc", tx_id="tx_casc")
     platform.add_file("C:/src/data.csv", f_orig)
     platform.add_file("C:/src/data (restored 1).csv", f_r1)
     platform.add_file("C:/src/data (restored 2).csv", f_r2)
     platform.add_file("C:/src/data (restored 3).csv", f_r3)
-
-    repo = _init_repo(tmp_path / "journal.db", run_id="run_casc", tx_id="tx_casc")
-    op = OperationRecord(
-        op_id="op_casc",
-        tx_id="tx_casc",
-        run_id="run_casc",
-        src_path="C:/src/data.csv",
-        dst_path="C:/dst/data.csv",
-        file_size=len(restoring_content),
-        src_mtime=100.0,
-        state=OpState.COMMITTED.value,
-        hash_blake3=hash_bytes_blake3(restoring_content),
-    )
-    repo.create_operation(op)
 
     mgr = RollbackManager(repository=repo, platform_inst=platform)
     summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_casc")
@@ -461,36 +361,26 @@ def test_adversarial_rollback_cascading_collision_naming(tmp_path: Path) -> None
 
 @pytest.mark.unit
 def test_adversarial_rollback_lifo_chain_reversal(tmp_path: Path) -> None:
-    """Stress tests multi-step rename chain A -> B -> C -> D rolled back in strict LIFO order."""
-    platform = FakePlatform()
+    """Stress tests multi-step rename chain A -> B -> C -> D rolled back in strict LIFO order (real files)."""
     content = b"Chained Move History"
-    platform.add_file("C:/step4/chain.dat", content)
+    dirs = [tmp_path / f"step{i}" for i in range(1, 5)]
+    dirs[0].mkdir()
+    files = [d / "chain.dat" for d in dirs]
+    files[0].write_bytes(content)
 
     repo = _init_repo(tmp_path / "journal.db", run_id="run_chain", tx_id="tx_chain")
-
-    steps = [
-        ("op_1", "C:/step1/chain.dat", "C:/step2/chain.dat", "2026-11-10T01:00:00Z"),
-        ("op_2", "C:/step2/chain.dat", "C:/step3/chain.dat", "2026-11-10T01:01:00Z"),
-        ("op_3", "C:/step3/chain.dat", "C:/step4/chain.dat", "2026-11-10T01:02:00Z"),
-    ]
-    for op_id, src, dst, ts in steps:
-        repo.create_operation(OperationRecord(
-            op_id=op_id, tx_id="tx_chain", run_id="run_chain",
-            src_path=src, dst_path=dst, file_size=len(content), src_mtime=100.0,
-            state=OpState.COMMITTED.value, hash_blake3=hash_bytes_blake3(content),
-            created_at=ts,
-        ))
+    platform = get_platform()
+    for src, dst in pairwise(files):
+        forward_move(repo, platform, src, dst, run_id="run_chain", tx_id="tx_chain")
+    assert files[3].exists() and not files[0].exists()
 
     mgr = RollbackManager(repository=repo, platform_inst=platform)
     summary = mgr.rollback(scope=RollbackTarget.RUN, target_value="run_chain")
 
     assert summary.reverted_count == 3
     # File must be back at original step1/chain.dat!
-    assert "c:\\step1\\chain.dat" in platform.nodes
-    assert platform.nodes["c:\\step1\\chain.dat"].content == content
-    assert "c:\\step2\\chain.dat" not in platform.nodes
-    assert "c:\\step3\\chain.dat" not in platform.nodes
-    assert "c:\\step4\\chain.dat" not in platform.nodes
+    assert files[0].read_bytes() == content
+    assert not any(f.exists() for f in files[1:])
 
 
 # =============================================================================
@@ -542,8 +432,8 @@ def test_adversarial_purge_manager_unconfirmed_blocks(tmp_path: Path) -> None:
 # =============================================================================
 
 @pytest.mark.unit
-def test_adversarial_zero_byte_file_cross_volume(tmp_path: Path) -> None:
-    """Tests cross-volume move and rollback of an empty (0-byte) file."""
+def test_adversarial_zero_byte_file_move_and_rollback(tmp_path: Path) -> None:
+    """Tests move and rollback of an empty (0-byte) file."""
     platform = FakePlatform()
     platform.add_file("C:/src/empty.txt", b"")
 
@@ -554,18 +444,21 @@ def test_adversarial_zero_byte_file_cross_volume(tmp_path: Path) -> None:
 
     op = engine.execute_move(
         src="C:/src/empty.txt",
-        dst="D:/dst/empty.txt",
+        dst="C:/dst/empty.txt",
         tx_id=tx.tx_id,
         run_id=run.run_id,
     )
     assert op.state == "COMMITTED"
-    assert "d:\\dst\\empty.txt" in platform.nodes
-    assert len(platform.nodes["d:\\dst\\empty.txt"].content) == 0
+    assert op.file_size == 0
+    assert "c:\\dst\\empty.txt" in platform.nodes
+    assert len(platform.nodes["c:\\dst\\empty.txt"].content) == 0
+    platform.nodes["c:\\dst\\empty.txt"].mtime_ns = int(op.src_mtime * 1e9)  # a rename keeps the mtime
 
     mgr = RollbackManager(repository=repo, platform_inst=platform)
     summary = mgr.rollback(scope=RollbackTarget.TX, target_value=tx.tx_id)
     assert summary.reverted_count == 1
     assert "c:\\src\\empty.txt" in platform.nodes
+    assert "c:\\dst\\empty.txt" not in platform.nodes
 
 
 @pytest.mark.unit
@@ -574,7 +467,7 @@ def test_adversarial_unicode_and_deep_paths(tmp_path: Path) -> None:
     platform = FakePlatform()
     content = "Данные отчёта 2026 года 🚀".encode()
     src = "C:/Документы/Проекты/Годовой отчёт 2026.docx"
-    dst = "D:/Архив/2026/Годовой отчёт 2026.docx"
+    dst = "C:/Архив/2026/Годовой отчёт 2026.docx"
 
     platform.add_file(src, content)
 
@@ -587,6 +480,7 @@ def test_adversarial_unicode_and_deep_paths(tmp_path: Path) -> None:
     assert op.state == "COMMITTED"
     assert platform._normalize_key(dst) in platform.nodes
     assert platform.nodes[platform._normalize_key(dst)].content == content
+    platform.nodes[platform._normalize_key(dst)].mtime_ns = int(op.src_mtime * 1e9)  # a rename keeps the mtime
 
     mgr = RollbackManager(repository=repo, platform_inst=platform)
     summary = mgr.rollback(scope=RollbackTarget.TX, target_value=tx.tx_id)
@@ -598,68 +492,25 @@ def test_adversarial_unicode_and_deep_paths(tmp_path: Path) -> None:
 def test_adversarial_rollback_dotfiles_and_no_extension(tmp_path: Path) -> None:
     """Verifies restored collision naming on files without extension (LICENSE) and dotfiles (.env)."""
     platform = FakePlatform()
-    platform.add_file("C:/dst/LICENSE", b"MIT License")
-    platform.add_file("C:/src/LICENSE", b"GPL License")
-
-    platform.add_file("C:/dst/.env", b"NEW_KEY=1")
-    platform.add_file("C:/src/.env", b"OLD_KEY=2")
+    platform.add_file("C:/src/LICENSE", b"MIT License")
+    platform.add_file("C:/src/.env", b"NEW_KEY=1")
 
     repo = _init_repo(tmp_path / "journal.db", run_id="run_dot", tx_id="tx_dot")
-    repo.create_operation(OperationRecord(
-        op_id="op_lic", tx_id="tx_dot", run_id="run_dot",
-        src_path="C:/src/LICENSE", dst_path="C:/dst/LICENSE",
-        file_size=11, src_mtime=100.0, state=OpState.COMMITTED.value,
-        hash_blake3=hash_bytes_blake3(b"MIT License"),
-    ))
-    repo.create_operation(OperationRecord(
-        op_id="op_env", tx_id="tx_dot", run_id="run_dot",
-        src_path="C:/src/.env", dst_path="C:/dst/.env",
-        file_size=9, src_mtime=100.0, state=OpState.COMMITTED.value,
-        hash_blake3=hash_bytes_blake3(b"NEW_KEY=1"),
-    ))
+    op_lic = forward_move(repo, platform, "C:/src/LICENSE", "C:/dst/LICENSE", run_id="run_dot", tx_id="tx_dot")
+    op_env = forward_move(repo, platform, "C:/src/.env", "C:/dst/.env", run_id="run_dot", tx_id="tx_dot")
+    platform.add_file("C:/src/LICENSE", b"GPL License")
+    platform.add_file("C:/src/.env", b"OLD_KEY=2")
 
     mgr = RollbackManager(repository=repo, platform_inst=platform)
     summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_dot")
     assert summary.reverted_count == 2
 
     # Check restored file names
-    res_lic = next(r for r in summary.results if r.op_id == "op_lic")
-    res_env = next(r for r in summary.results if r.op_id == "op_env")
+    res_lic = next(r for r in summary.results if r.op_id == op_lic.op_id)
+    res_env = next(r for r in summary.results if r.op_id == op_env.op_id)
 
     assert res_lic.collision_renamed
     assert res_lic.restored_to.name == "LICENSE (restored 1)"
 
     assert res_env.collision_renamed
     assert res_env.restored_to.name == ".env (restored 1)"
-
-
-@pytest.mark.unit
-def test_adversarial_rollback_cross_volume_fallback_when_quarantine_missing(tmp_path: Path) -> None:
-    """Verifies that if quarantine copy is missing on source volume, rollback falls back to copy from dst."""
-    platform = FakePlatform()
-    content = b"Cross volume without quarantine"
-    platform.add_file("D:/dst/video.mp4", content)
-    # Notice: quarantine file is missing!
-
-    repo = _init_repo(tmp_path / "journal.db", run_id="run_no_q", tx_id="tx_no_q")
-    op = OperationRecord(
-        op_id="op_no_q",
-        tx_id="tx_no_q",
-        run_id="run_no_q",
-        src_path="C:/src/video.mp4",
-        dst_path="D:/dst/video.mp4",
-        file_size=len(content),
-        src_mtime=100.0,
-        state=OpState.COMMITTED.value,
-        is_cross_volume=True,
-        hash_blake3=hash_bytes_blake3(content),
-    )
-    repo.create_operation(op)
-
-    mgr = RollbackManager(repository=repo, platform_inst=platform)
-    summary = mgr.rollback(scope=RollbackTarget.TX, target_value="tx_no_q")
-
-    assert summary.reverted_count == 1
-    assert "c:\\src\\video.mp4" in platform.nodes
-    assert platform.nodes["c:\\src\\video.mp4"].content == content
-    assert "d:\\dst\\video.mp4" not in platform.nodes

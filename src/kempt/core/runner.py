@@ -89,7 +89,6 @@ class KemptRunner:
         self.recovery_engine = CrashRecoveryEngine(
             repository=self.repo,
             platform_inst=self.platform,
-            quarantine_root=self.tx_engine.quarantine_root,
         )
         self.policy_guard = PolicyGuard(platform_inst=self.platform)
 
@@ -230,7 +229,7 @@ class KemptRunner:
                             raise ValueError(t("runner.changed_after_check", path=move.src))
                         if move.file_id:
                             current_id = self.platform.get_file_id(move.src)
-                            if not current_id or move.file_id != f"{current_id[0]}:{current_id[1]}":
+                            if move.file_id != str(current_id):
                                 raise ValueError(t("runner.source_replaced", path=move.src))
                         assert tx_id is not None
                         op = self.tx_engine.execute_move(
@@ -351,13 +350,8 @@ class KemptRunner:
                 pass
 
     def _recover(self, settings: PersonalSettings) -> None:
-        """Finishes or reverts moves interrupted by a crash before planning new ones."""
-        search_roots: list[Path] = []
-        for inbox in settings.inboxes:
-            root = Path(inbox.path)
-            search_roots.append(root)
-            search_roots.extend(root / folder for folder in filter(None, inbox.routes.values()))
-        report = self.recovery_engine.recover(search_roots=search_roots or None)
+        """Reconciles moves interrupted by a crash before planning new ones."""
+        report = self.recovery_engine.recover()
         if report and report.recovered_count > 0:
             self.emit_event("crash_recovery", count=report.recovered_count)
         if report.conflicts or report.desyncs:
