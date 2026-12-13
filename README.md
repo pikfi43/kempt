@@ -88,4 +88,4 @@ Pushing a tag that matches `v*` starts a build in GitHub Actions. The build crea
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Free for personal use. Copying, redistribution, publishing modified versions and selling are not permitted without written permission. See [LICENSE](LICENSE). Versions up to 0.2.0 were released under the MIT License.
