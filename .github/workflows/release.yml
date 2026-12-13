@@ -22,14 +22,15 @@ jobs:
       - name: Check that the tag matches the package version
         shell: pwsh
         run: |
+          # pyproject.toml is the single version source; the build script derives the
+          # installer and exe version resources from it. __version__ is checked by tests.
           $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $iss = (Select-String -Path packaging/kempt.iss -Pattern '#define MyAppVersion "(.+)"').Matches[0].Groups[1].Value
-          if ("v$version" -ne "${{ github.ref_name }}" -or $iss -ne $version) {
-            throw "Tag ${{ github.ref_name }}, pyproject $version and kempt.iss $iss must match"
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} and pyproject version $version must match"
           }
 
-      - name: Install Kempt and PyInstaller
-        run: pip install -e ".[gui,dev]" pyinstaller
+      - name: Install Kempt and PyInstaller (pinned)
+        run: pip install -c packaging/constraints.txt -e ".[gui,dev]" pyinstaller
 
       - name: Run tests
         env:

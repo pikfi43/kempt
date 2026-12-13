@@ -1,0 +1,36 @@
+# Pinned dependency set for reproducible release builds (Windows, Python 3.11).
+# Used by .github/workflows/release.yml: pip install -c packaging/constraints.txt ".[gui]" pyinstaller
+# Regenerate on Windows with Python 3.11 from the repo root:
+#   python -m pip install --dry-run --ignore-installed --report report.json ".[gui]" pyinstaller
+# then write every entry of report.json["install"] (except kempt) as name==version, sorted.
+altgraph==0.17.5
+annotated-types==0.8.0
+blake3==1.0.12
+charset-normalizer==3.5.3
+click==8.5.1
+defusedxml==0.7.1
+markdown-it-py==4.3.0
+mdurl==0.1.2
+packaging==26.4
+pefile==2024.8.26
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pypdf==7.3.1
+pyside6==6.12.1
+pyside6-addons==6.12.1
+pyside6-essentials==6.12.1
+pyside6-pdf==6.12.1.140
+pyside6-webengine==6.12.1.140
+pywin32==312
+pywin32-ctypes==0.2.3
+rich==15.0.0
+send2trash==2.2.0
+setuptools==84.2.1
+shiboken6==6.12.1
+tomli-w==1.2.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+winotify==1.1.0

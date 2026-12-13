@@ -2,7 +2,10 @@
 ; Installs without administrator privileges into %LOCALAPPDATA%\Programs\Kempt
 
 #define MyAppName "Kempt"
-#define MyAppVersion "0.2.0"
+; MyAppVersion is passed by build_release.ps1 (/DMyAppVersion=...) from pyproject.toml.
+#ifndef MyAppVersion
+  #error MyAppVersion is not defined. Build the installer via packaging\build_release.ps1.
+#endif
 #define MyAppPublisher "Vesper"
 #define MyAppExeName "Kempt.exe"
 

@@ -3,8 +3,26 @@ $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
-New-Item -ItemType Directory -Force -Path (Join-Path $Root "build") | Out-Null
+$BuildDir = Join-Path $Root "build"
+New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
+# pyproject.toml [project].version is the single version source.
+$VersionMatch = Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"\s*$' | Select-Object -First 1
+if (-not $VersionMatch) { throw "Could not read a MAJOR.MINOR.PATCH version from pyproject.toml" }
+$g = $VersionMatch.Matches[0].Groups
+$Version = "$($g[1].Value).$($g[2].Value).$($g[3].Value)"
+$VersionTuple = "$($g[1].Value), $($g[2].Value), $($g[3].Value), 0"
+Write-Host "Kempt version: $Version"
+
+function New-VersionInfo([string]$Name, [string]$Description, [string]$OutFile) {
+    $text = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot "version_info.template.txt")
+    $text = $text.Replace("@VERSION_TUPLE@", $VersionTuple).Replace("@VERSION@", $Version).Replace("@INTERNAL_NAME@", $Name).Replace("@FILE_DESCRIPTION@", $Description)
+    [System.IO.File]::WriteAllText($OutFile, $text, (New-Object System.Text.UTF8Encoding $false))
+}
+$GuiVersionFile = Join-Path $BuildDir "version_info_gui.txt"
+$CliVersionFile = Join-Path $BuildDir "version_info_cli.txt"
+New-VersionInfo "Kempt" "Kempt - Keep Everything Managed, Planned & Tidy" $GuiVersionFile
+New-VersionInfo "KemptCLI" "Kempt worker process" $CliVersionFile
 Write-Host "[1/4] Checking PyInstaller..."
 python -m PyInstaller --version | Out-Null
 
@@ -15,7 +33,7 @@ python -m PyInstaller `
     --windowed `
     --onedir `
     --name Kempt `
-    --version-file (Join-Path $PSScriptRoot "version_info_gui.txt") `
+    --version-file $GuiVersionFile `
     --specpath build `
     --exclude-module PyQt6 `
     --exclude-module PyQt5 `
@@ -40,7 +58,7 @@ python -m PyInstaller `
     --console `
     --onedir `
     --name KemptCLI `
-    --version-file (Join-Path $PSScriptRoot "version_info_cli.txt") `
+    --version-file $CliVersionFile `
     --specpath build `
     --exclude-module PySide6 `
     --exclude-module shiboken6 `
@@ -72,7 +90,8 @@ $ZipHash = (Get-FileHash $Zip -Algorithm SHA256).Hash
 Write-Host "[4/4] Checking for Inno Setup (ISCC.exe)..."
 $Iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
 if ($Iscc) {
-    & $Iscc.Source (Join-Path $PSScriptRoot "kempt.iss")
+    & $Iscc.Source "/DMyAppVersion=$Version" (Join-Path $PSScriptRoot "kempt.iss")
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup (ISCC.exe) failed with exit code $LASTEXITCODE" }
     Write-Host "Installer built in dist\installer\"
 } else {
     Write-Host "ISCC.exe not found; standalone app ready in dist\Kempt\"
