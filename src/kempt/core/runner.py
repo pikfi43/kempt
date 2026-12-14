@@ -8,6 +8,7 @@ Invariants:
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from collections.abc import Callable
@@ -80,6 +81,7 @@ class KemptRunner:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.platform = platform_inst or get_platform()
         self.event_callback = event_callback
+        self._output_failed = False
 
         self.journal_path = self.data_dir / "journal.db"
         self.journal_conn = open_journal(self.journal_path, auto_migrate=True)
@@ -94,11 +96,18 @@ class KemptRunner:
 
     def emit_event(self, event_type: str, **kwargs: Any) -> None:
         """Dispatches a JSONL event to the callback or stdout."""
+        if self._output_failed:
+            return
         evt = RunEvent(type=event_type, data=kwargs)
-        if self.event_callback:
-            self.event_callback(evt)
-        else:
-            print(evt.to_jsonl(), flush=True)
+        try:
+            if self.event_callback:
+                self.event_callback(evt)
+            else:
+                print(evt.to_jsonl(), flush=True)
+        except Exception as exc:
+            # Observer failure cannot change the result of an already committed move.
+            self._output_failed = True
+            logging.getLogger(__name__).warning("Event sink failed: %s", type(exc).__name__)
 
     def check_system_conditions(self, settings: PersonalSettings) -> tuple[bool, str | None]:
         """Checks power, idle time and fullscreen status according to the settings."""
@@ -111,7 +120,7 @@ class KemptRunner:
                         t("runner.battery", percent=power.battery_percent),
                     )
             except Exception as exc:
-                self.emit_event("warning", message=t("runner.power_check_failed", error=exc))
+                return False, t("runner.power_check_failed", error=exc)
 
         idle_sec = settings.idle_minutes * 60
         if idle_sec > 0:
@@ -120,14 +129,14 @@ class KemptRunner:
                 if idle < idle_sec:
                     return False, t("runner.user_active", idle=f"{idle:.0f}", limit=idle_sec)
             except Exception as exc:
-                self.emit_event("warning", message=t("runner.idle_check_failed", error=exc))
+                return False, t("runner.idle_check_failed", error=exc)
 
         if settings.skip_fullscreen:
             try:
                 if self.platform.is_fullscreen_active():
                     return False, t("runner.fullscreen")
             except Exception as exc:
-                self.emit_event("warning", message=t("runner.fullscreen_check_failed", error=exc))
+                return False, t("runner.fullscreen_check_failed", error=exc)
 
         return True, None
 
@@ -140,6 +149,7 @@ class KemptRunner:
         """Executes one personal sorting run in ``auto`` or ``dry-run`` mode."""
         if mode not in ("auto", "dry-run"):
             raise ValueError(f"Unsupported mode: {mode}")
+        self._output_failed = False
         job_name = PERSONAL_JOB
         pause_file = self.data_dir.parent / "PAUSE"
         cancel_file = self.data_dir.parent / f"CANCEL-{cancel_token}" if cancel_token else None
@@ -157,16 +167,30 @@ class KemptRunner:
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         actual_run_id: str | None = None
         tx_id: str | None = None
+        finish_attempted = False
 
         try:
             self.emit_event("run_started", run_id=run_id, job=job_name, mode=mode)
+            if self._output_failed:
+                return ExitCode.ERROR
             can_run, reason = self.check_system_conditions(settings)
             if not can_run:
                 self.emit_event("run_skipped", run_id=run_id, reason=reason)
                 return ExitCode.WARNING_SKIP
 
+            def stop_requested() -> bool:
+                return pause_file.exists() or (cancel_file is not None and cancel_file.exists())
+
+            if stop_requested():
+                self.emit_event("run_skipped", reason=t("runner.stopped_early"))
+                return ExitCode.WARNING_SKIP
             if mode == "auto":
                 self._recover(settings)
+                if stop_requested():
+                    self.emit_event("run_skipped", reason=t("runner.stopped_early"))
+                    return ExitCode.WARNING_SKIP
+                if self._output_failed:
+                    return ExitCode.ERROR
 
             l2_path = self.data_dir / "l2_profiles.json"
             returned = {row["item_id"] for row in self.journal_conn.fetchall(
@@ -183,13 +207,18 @@ class KemptRunner:
                 returned,
                 l2_classifier=l2 if l2.projects else None,
             )
-            if pause_file.exists() or (cancel_file and cancel_file.exists()):
+            if stop_requested():
                 self.emit_event("run_skipped", reason=t("runner.stopped_early"))
                 return ExitCode.WARNING_SKIP
             for block in dict.fromkeys(plan.policy_blocks):
                 self.emit_event("warning", message=block)
 
             for move in plan.planned_moves:
+                if self._output_failed:
+                    return ExitCode.ERROR
+                if stop_requested():
+                    self.emit_event("run_skipped", reason=t("runner.stopped_early"))
+                    return ExitCode.WARNING_SKIP
                 self.emit_event(
                     "decision",
                     file=str(move.src),
@@ -199,6 +228,12 @@ class KemptRunner:
                     reason=move.explanation,
                 )
 
+            if self._output_failed:
+                return ExitCode.ERROR
+            if stop_requested():
+                self.emit_event("run_skipped", reason=t("runner.stopped_early"))
+                return ExitCode.WARNING_SKIP
+            cut_short = False
             moves_executed = 0
             errors = 0
             # Single source of truth for "sent to review": planned moves into the review folder.
@@ -218,7 +253,8 @@ class KemptRunner:
                     tx_id = self.tx_engine.begin_transaction(run_id=actual_run_id).tx_id
 
                 for move in plan.planned_moves:
-                    if pause_file.exists() or (cancel_file and cancel_file.exists()):
+                    if self._output_failed or stop_requested():
+                        cut_short = self._output_failed
                         deferred += len(plan.planned_moves) - moves_executed - errors
                         break
                     try:
@@ -237,12 +273,17 @@ class KemptRunner:
                             dst=move.dst,
                             tx_id=tx_id,
                             run_id=actual_run_id,
+                            expected_file_id=move.file_id or None,
                         )
                         moves_executed += 1
                         reviewed += move.rule_id == "review"
                         if move.l2_profile_id:
-                            l2.track_prediction(op.op_id, move.l2_profile_id)
-                            l2_dirty = True
+                            try:
+                                l2.track_prediction(op.op_id, move.l2_profile_id)
+                                l2_dirty = True
+                            except Exception as exc:
+                                self.emit_event("warning", op_id=op.op_id,
+                                                message=t("runner.l2_history_failed", error=exc))
                         if move.review_reason:
                             try:
                                 key = personal_file_key(move.dst, move.dst.lstat())
@@ -251,8 +292,9 @@ class KemptRunner:
                                         item_id=key, op_id=op.op_id, src_path=str(move.src),
                                         proposed_dst=str(move.dst), reason=move.review_reason,
                                     ))
-                            except (OSError, sqlite3.Error) as exc:
-                                self.emit_event("warning", message=str(exc))
+                            except Exception as exc:
+                                # The file has moved: a bookkeeping failure must not report the move as failed.
+                                self.emit_event("warning", op_id=op.op_id, message=str(exc))
                         self.emit_event("tx_state", op_id=op.op_id, state="COMMITTED", src=str(move.src), dst=str(move.dst))
                     except JournalUpdateError:
                         raise
@@ -264,11 +306,12 @@ class KemptRunner:
                             break
 
                 if tx_id:
+                    # A lost acknowledgement is not permission to overwrite a terminal state.
+                    closing_tx, tx_id = tx_id, None
                     if errors:
-                        self.tx_engine.abort_transaction(tx_id)
+                        self.tx_engine.abort_transaction(closing_tx)
                     else:
-                        self.tx_engine.commit_transaction(tx_id)
-                    tx_id = None
+                        self.tx_engine.commit_transaction(closing_tx)
 
                 if l2_dirty:
                     try:
@@ -277,9 +320,10 @@ class KemptRunner:
                         self.emit_event("warning", message=t("runner.l2_history_failed", error=exc))
 
                 stats.update(moves=moves_executed, to_review=reviewed, errors=errors, deferred=deferred)
+                finish_attempted = True
                 self.tx_engine.finish_run(
                     run_id=actual_run_id,
-                    status=RunStatus.ABORTED if errors else RunStatus.COMPLETED,
+                    status=RunStatus.ABORTED if errors or cut_short else RunStatus.COMPLETED,
                     stats_json=json.dumps(stats),
                 )
             else:
@@ -309,7 +353,7 @@ class KemptRunner:
             self.emit_event(
                 "run_finished",
                 run_id=actual_run_id or run_id,
-                status="PARTIAL" if errors else "COMPLETED",
+                status="PARTIAL" if errors or cut_short else "COMPLETED",
                 moves=moves_executed,
                 skipped=plan.skipped_count,
                 scanned=scanned,
@@ -320,7 +364,7 @@ class KemptRunner:
                 paused=pause_file.exists() or bool(cancel_file and cancel_file.exists()),
             )
 
-            if errors:
+            if errors or self._output_failed:
                 return ExitCode.ERROR
             if mode == "auto" and reviewed:
                 return ExitCode.REVIEW_PENDING
@@ -328,26 +372,33 @@ class KemptRunner:
 
         except Exception as e:
             if tx_id:
-                self.tx_engine.abort_transaction(tx_id)
-            if actual_run_id:
-                self.tx_engine.finish_run(actual_run_id, RunStatus.ABORTED, error_msg=str(e))
-            else:
-                self.repo.create_run(RunRecord(
-                    run_id=run_id, job_name=job_name, mode=mode,
-                    finished_at=utc_now_iso(), status=RunStatus.ABORTED.value, error_msg=str(e),
-                ))
+                try:
+                    self.tx_engine.abort_transaction(tx_id)
+                except Exception as secondary:
+                    logging.getLogger(__name__).warning("Abort failed: %s", type(secondary).__name__)
+            try:
+                if not actual_run_id:
+                    self.repo.create_run(RunRecord(
+                        run_id=run_id, job_name=job_name, mode=mode,
+                        finished_at=utc_now_iso(), status=RunStatus.ABORTED.value, error_msg=str(e),
+                    ))
+                elif not finish_attempted:
+                    self.tx_engine.finish_run(actual_run_id, RunStatus.ABORTED, error_msg=str(e))
+            except Exception as secondary:
+                logging.getLogger(__name__).warning("Error record failed: %s", type(secondary).__name__)
             self.emit_event("error", message=t("runner.aborted", error=e))
             return ExitCode.ERROR
         finally:
-            if cancel_file and cancel_file.exists():
-                try:
-                    self.tx_engine.purge_manager.purge_file(cancel_file, confirmed=True)
-                except Exception:
-                    pass
             try:
-                mutex.release()
-            except Exception:
-                pass
+                if cancel_file and cancel_file.exists():
+                    self.tx_engine.purge_manager.purge_file(cancel_file, confirmed=True)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Cancel cleanup failed: %s", type(exc).__name__)
+            finally:
+                try:
+                    mutex.release()
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("Mutex release failed: %s", type(exc).__name__)
 
     def _recover(self, settings: PersonalSettings) -> None:
         """Reconciles moves interrupted by a crash before planning new ones."""

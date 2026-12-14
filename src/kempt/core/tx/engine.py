@@ -35,6 +35,7 @@ from kempt.core.tx.errors import (
     DestinationExistsError,
     JournalUpdateError,
     JournalWriteError,
+    MoveOutcomeUnknownError,
     TransactionEngineError,
 )
 from kempt.core.tx.purge import PurgeManager
@@ -154,8 +155,12 @@ class TransactionEngine:
         dst: Path | str,
         tx_id: str,
         run_id: str,
+        *,
+        expected_file_id: str | None = None,
     ) -> OperationRecord:
         """Moves src to dst inside one volume, journaling intent before touching the disk."""
+        if isinstance(self.repository, JournalRepository) and self.repository.conn.in_transaction:
+            raise JournalWriteError("A file move requires an independently committed PREPARED row")
         raw_src, raw_dst = Path(src), Path(dst)
 
         # Invariant I11: check every component BEFORE resolve(), so a link is never followed.
@@ -179,6 +184,9 @@ class TransactionEngine:
             raise DestinationExistsError(f"Invariant I2: Destination already exists: {dst_path}")
 
         src_stat = self.platform.stat_file(src_path)
+        file_id = self._file_id(src_path)
+        if expected_file_id is not None and file_id != expected_file_id:
+            raise TransactionEngineError(t("runner.source_replaced", path=src_path))
         op = OperationRecord(
             tx_id=tx_id,
             run_id=run_id,
@@ -186,7 +194,7 @@ class TransactionEngine:
             dst_path=str(dst_path),
             file_size=src_stat.size,
             src_mtime=src_stat.mtime,
-            src_file_id=self._file_id(src_path),
+            src_file_id=file_id,
             state=OpState.PREPARED.value,
             is_cross_volume=False,
         )
@@ -197,10 +205,18 @@ class TransactionEngine:
 
         try:
             self.platform.make_dirs(dst_path.parent)
+            if file_id is not None and self._file_id(src_path) != file_id:
+                raise TransactionEngineError(t("runner.source_replaced", path=src_path))
+        except Exception as exc:
+            self.repository.update_operation_state(op.op_id, OpState.ABORTED, error_msg=str(exc))
+            raise
+
+        try:
             self.platform.move_file_atomic(src_path, dst_path)
         except Exception as exc:
-            # The file did not move. If even this write fails, recovery sees the PREPARED row
-            # with the source still in place and aborts it on the next start.
+            # Keep PREPARED for reconciliation unless the original source is confirmed.
+            if not self._still_at_source(op.src_file_id, src_path, dst_path):
+                raise MoveOutcomeUnknownError(t("tx.move_unknown", path=src_path)) from exc
             self.repository.update_operation_state(op.op_id, OpState.ABORTED, error_msg=str(exc))
             raise
 
@@ -211,6 +227,16 @@ class TransactionEngine:
         op.state = OpState.COMMITTED.value
         op.updated_at = utc_now_iso()
         return op
+
+    def _still_at_source(self, file_id: str | None, src: Path, dst: Path) -> bool:
+        """True when a failed move provably left the file where it was."""
+        try:
+            if file_id is not None:
+                return self._file_id(src) == file_id
+            # No file ids on this volume: fall back to what recovery would see.
+            return self.platform.path_exists(src) and not self.platform.path_exists(dst)
+        except Exception:
+            return False
 
     def _file_id(self, path: Path) -> str | None:
         """NTFS file id, or None where the filesystem has none (FAT32, exFAT).

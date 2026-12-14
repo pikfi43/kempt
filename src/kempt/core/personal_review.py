@@ -10,6 +10,7 @@ from pathlib import Path
 from kempt.core.i18n import t
 from kempt.core.personal import Inbox, check_inbox, is_link, personal_file_key
 from kempt.core.planner.policy import PolicyGuard
+from kempt.platform import get_platform
 
 RETURNED = "personal:return"
 CONFIRMED = "personal:confirmed"
@@ -61,7 +62,7 @@ def pending_review(
         return None
     reason = row[1] if row else t("review.in_folder")
     operation = conn.execute(
-        """SELECT o.op_id,o.src_path,r.job_name,o.file_size,o.src_mtime
+        """SELECT o.op_id,o.src_path,r.job_name,o.file_size,o.src_mtime,o.src_file_id
            FROM operations o JOIN runs r USING (run_id)
            WHERE o.dst_path = ? AND o.state = 'COMMITTED' AND o.run_id NOT LIKE 'rb_run_%'
            ORDER BY o.created_at DESC LIMIT 1""",
@@ -70,15 +71,27 @@ def pending_review(
     original = None
     op_id = None
     if operation and (operation[3], operation[4]) == (info.st_size, info.st_mtime):
+        if not operation[5]:
+            # Legacy feedback may still need the operation alias, but no proven return path.
+            return PersonalReviewItem(key, path, None, operation[0], reason, info.st_size)
+        try:
+            current_id = str(get_platform().get_file_id(path))
+        except Exception:
+            return PersonalReviewItem(key, path, None, None, reason, info.st_size)
+        if current_id != operation[5]:
+            return PersonalReviewItem(key, path, None, None, reason, info.st_size)
         original = Path(operation[1])
         op_id = operation[0]
         if operation[2] == "restore-old-sorted":
             earlier = conn.execute(
-                "SELECT src_path FROM operations WHERE dst_path = ? AND state = 'COMMITTED' AND run_id NOT LIKE 'rb_run_%' ORDER BY created_at DESC LIMIT 1",
+                "SELECT src_path,src_file_id FROM operations "
+                "WHERE dst_path = ? AND state = 'COMMITTED' AND run_id NOT LIKE 'rb_run_%' "
+                "ORDER BY created_at DESC LIMIT 1",
                 (str(original),),
             ).fetchone()
-            if earlier:
-                original = Path(earlier[0])
+            if not earlier or earlier[1] != current_id:
+                return PersonalReviewItem(key, path, None, op_id, reason, info.st_size)
+            original = Path(earlier[0])
         root = Path(inbox.path)
         parents = {root}
         if documents := inbox.routes.get("documents"):

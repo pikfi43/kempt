@@ -9,6 +9,7 @@ Invariants:
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -150,7 +151,7 @@ def cosine_similarity(v1: dict[str, float], v2: dict[str, float]) -> float:
         v1, v2 = v2, v1
 
     dot = sum(val * v2.get(k, 0.0) for k, val in v1.items())
-    return max(0.0, min(1.0, dot))
+    return max(0.0, min(1.0, dot)) if math.isfinite(dot) else 0.0
 
 
 def _norm_root(root: str | Path | None) -> str:
@@ -236,6 +237,8 @@ class L2KNNClassifier:
         self.alpha = alpha  # Weight between centroid (alpha) and top exemplar (1 - alpha)
         self.threshold = threshold  # Baseline similarity threshold
         self.projects: dict[str, ProjectProfile] = {}
+        self._unreadable = False  # source could not be read: never overwrite it
+        self._damaged = False  # source content is inconsistent: keep a copy before overwriting
         # Maps op_id or review item_id -> project_id ONLY for actual L2 model predictions
         self.tracked_predictions: dict[str, str] = {}
 
@@ -340,6 +343,7 @@ class L2KNNClassifier:
         expected_root = _norm_root(source_root)
         best_project: ProjectProfile | None = None
         best_score = 0.0
+        tied = False
 
         for profile in self.projects.values():
             if not profile.exemplars:
@@ -355,10 +359,15 @@ class L2KNNClassifier:
             top_ex_score = sum(ex_scores[:3]) / min(3, len(ex_scores))
 
             blended = (self.alpha * sim_centroid) + ((1.0 - self.alpha) * top_ex_score)
-            if blended > best_score:
+            if math.isclose(blended, best_score, rel_tol=1e-12, abs_tol=1e-12):
+                tied = True
+            elif blended > best_score:
                 best_score = blended
                 best_project = profile
+                tied = False
 
+        if tied and best_score >= self.threshold:
+            return L2Prediction(None, None, best_score, 0.0, False, False, "Ambiguous project scores")
         if not best_project or best_score < self.threshold:
             return L2Prediction(
                 project_id=None,
@@ -426,7 +435,15 @@ class L2KNNClassifier:
 
     def save(self, path: Path) -> None:
         """Atomically persists learned L2 profiles to disk."""
+        if self._unreadable:
+            logging.getLogger(__name__).warning("L2 source was unreadable; leaving the file intact")
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
+        if self._damaged and path.is_file():
+            original = path.read_bytes()
+            digest = sha256(original).hexdigest()[:12]
+            path.with_name(f"{path.stem}.damaged-{digest}{path.suffix}").write_bytes(original)
+            self._damaged = False
         tmp = path.with_suffix(".json.tmp")
         payload = json.dumps(self.to_dict(), ensure_ascii=False)
         with tmp.open("w", encoding="utf-8") as fh:
@@ -441,9 +458,16 @@ class L2KNNClassifier:
         if not path.is_file():
             return cls()
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return cls()
+            return cls._from_payload(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError, OverflowError, AttributeError) as exc:
+            logging.getLogger(__name__).warning("L2 load failed (%s); preserving source", type(exc).__name__)
+            clf = cls()
+            clf._unreadable = isinstance(exc, OSError)
+            clf._damaged = not clf._unreadable
+            return clf
+
+    @classmethod
+    def _from_payload(cls, data: dict[str, Any]) -> L2KNNClassifier:
         clf = cls(
             alpha=float(data.get("alpha", 0.60)),
             threshold=float(data.get("threshold", 0.50)),
@@ -452,8 +476,21 @@ class L2KNNClassifier:
             str(k): str(v) for k, v in (data.get("tracked_predictions") or {}).items()
         }
         for pid, raw in (data.get("projects") or {}).items():
-            total = max(0, int(raw.get("total_decisions", 0)))
-            successful = min(total, max(0, int(raw.get("successful_decisions", 0))))
+            total = int(raw.get("total_decisions", 0))
+            successful = int(raw.get("successful_decisions", 0))
+            history = raw.get("history_window", [])
+            invalid_stats = (
+                not (0 <= successful <= total)
+                or not isinstance(history, list)
+                or len(history) > min(20, total)
+                or not all(isinstance(item, bool) for item in history)
+                or history.count(True) > successful
+                or history.count(False) > total - successful
+            )
+            if invalid_stats:
+                logging.getLogger(__name__).warning("L2 feedback inconsistent; automation withheld")
+                clf._damaged = True
+                total, successful, history = 0, 0, []
             prof = ProjectProfile(
                 project_id=str(raw.get("project_id", pid)),
                 target_dir=str(raw.get("target_dir", "")),
@@ -466,8 +503,9 @@ class L2KNNClassifier:
                 ],
                 total_decisions=total,
                 successful_decisions=successful,
-                history_window=[bool(x) for x in (raw.get("history_window") or [])],
-                is_demoted=bool(raw.get("is_demoted", False)),
+                history_window=history,
+                is_demoted=invalid_stats or bool(raw.get("is_demoted", False))
+                or (len(history) == 20 and False in history),
             )
             clf.projects[pid] = prof
         return clf

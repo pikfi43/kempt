@@ -6,7 +6,10 @@ without external heavyweight dependencies.
 
 from __future__ import annotations
 
+import os
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
@@ -15,6 +18,7 @@ from defusedxml.ElementTree import fromstring as safe_fromstring
 
 from kempt.core.models.metadata import DocumentMetadata
 
+MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 MAX_CORE_XML_BYTES = 65_536
 MAX_BODY_XML_BYTES = 512 * 1024  # 512 KiB zip-bomb guard per XML entry
 MAX_TEXT_PREVIEW_CHARS = 4_000
@@ -84,13 +88,19 @@ def _extract_office_text_preview(zf: zipfile.ZipFile, ext: str) -> str | None:
     return joined[:MAX_TEXT_PREVIEW_CHARS] if joined else None
 
 
+@contextmanager
+def _office_archive(path: Path) -> Iterator[zipfile.ZipFile]:
+    with path.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_size > MAX_DOCUMENT_BYTES:
+            raise ValueError("Office document exceeds the preview budget")
+        with zipfile.ZipFile(stream) as archive:
+            yield archive
+
+
 def extract_office_metadata(path: Path) -> DocumentMetadata | None:
     """Reads core.xml metadata and bounded body text from Office OpenXML files."""
     try:
-        if not zipfile.is_zipfile(path):
-            return None
-
-        with zipfile.ZipFile(path, "r") as zf:
+        with _office_archive(path) as zf:
             title: str | None = None
             author: str | None = None
             core_xml_data = _read_bounded_zip_entry(zf, "docProps/core.xml", MAX_CORE_XML_BYTES)
@@ -128,16 +138,21 @@ def extract_office_metadata(path: Path) -> DocumentMetadata | None:
 
 def extract_pdf_metadata(path: Path) -> DocumentMetadata | None:
     """Extracts PDF metadata (Title, Author, page count) and multi-page text preview."""
+    stream = None
     try:
         from pypdf import PdfReader
 
-        reader = PdfReader(str(path))
+        stream = path.open("rb")
+        if os.fstat(stream.fileno()).st_size > MAX_DOCUMENT_BYTES:
+            return None
+        reader = PdfReader(stream)
         num_pages = len(reader.pages)
         title = None
         author = None
-        if reader.metadata:
-            title = reader.metadata.title
-            author = reader.metadata.author
+        metadata = reader.metadata
+        if metadata:
+            title = metadata.title
+            author = metadata.author
 
         # Extract text preview from up to first 3 pages (bounded to 4000 chars)
         chunks: list[str] = []
@@ -146,7 +161,7 @@ def extract_pdf_metadata(path: Path) -> DocumentMetadata | None:
             page_text = page.extract_text() or ""
             cleaned = page_text.strip()
             if cleaned:
-                chunks.append(cleaned)
+                chunks.append(cleaned[: MAX_TEXT_PREVIEW_CHARS - total])
                 total += len(cleaned) + 1
                 if total >= MAX_TEXT_PREVIEW_CHARS:
                     break
@@ -161,6 +176,10 @@ def extract_pdf_metadata(path: Path) -> DocumentMetadata | None:
         )
     except Exception:
         pass
+
+    finally:
+        if stream is not None:
+            stream.close()
 
     # Fast fallback: verify PDF header directly
     try:

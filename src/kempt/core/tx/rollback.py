@@ -31,7 +31,7 @@ from kempt.core.models.records import (
     utc_now_iso,
 )
 from kempt.core.tx.engine import TransactionEngine
-from kempt.core.tx.errors import RollbackCollisionError, TransactionError
+from kempt.core.tx.errors import JournalUpdateError, RollbackCollisionError, TransactionError
 from kempt.core.tx.purge import PurgeManager
 from kempt.platform import Platform, get_platform
 from kempt.platform.base import PlatformFileNotFoundError
@@ -56,6 +56,7 @@ class OperationRollbackResult:
     status: str  # "ROLLED_BACK", "SKIPPED_NOT_FOUND", "SKIPPED_MODIFIED", "SKIPPED_UNSAFE", "FAILED"
     collision_renamed: bool = False
     warning: str | None = None
+    file_returned: bool = False  # the file is back although status is not ROLLED_BACK
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,10 +89,13 @@ class RollbackManager:
         scope: str | RollbackTarget,
         target_value: str,
         relocate_modified: bool = False,
+        only_op_id: str | None = None,
     ) -> RollbackSummary:
         """Returns the files of the given scope. Journal failures before a move abort it."""
         scope_str = scope.value if isinstance(scope, RollbackTarget) else scope
         ops = self._fetch_operations_to_rollback(scope_str, target_value)
+        if only_op_id is not None:
+            ops = [op for op in ops if op.op_id == only_op_id]
 
         # Fail-closed: without a rollback run and transaction there is nowhere to record intent.
         run = self.engine.begin_run(
@@ -100,9 +104,20 @@ class RollbackManager:
         tx = self.engine.begin_transaction(run.run_id)
 
         results: list[OperationRollbackResult] = []
-        for op in ops:
+        interrupted = False
+        for index, op in enumerate(ops):
             try:
                 result = self._rollback_single_op(op, relocate_modified, tx.tx_id, run.run_id)
+            except JournalUpdateError as exc:
+                # A compensating move may already have reached disk: stop the LIFO chain, but
+                # still report what was returned so those files are not sorted again.
+                interrupted = True
+                results.append(self._result(op, op.dst, "FAILED", warning=str(exc)))
+                results.extend(
+                    self._result(rest, rest.dst, "FAILED", warning="Not attempted: recovery is needed first")
+                    for rest in ops[index + 1 :]
+                )
+                break
             except Exception as exc:
                 result = self._result(op, op.dst, "FAILED", warning=f"{type(exc).__name__}: {exc}")
             results.append(result)
@@ -113,21 +128,25 @@ class RollbackManager:
 
         # Errors here propagate: the moves are already journaled, but the caller must know
         # that the run summary is incomplete.
-        if skipped:
-            self.engine.abort_transaction(tx.tx_id)
-        else:
-            self.engine.commit_transaction(tx.tx_id)
-        self.engine.finish_run(run.run_id, RunStatus.COMPLETED if not skipped else RunStatus.ABORTED)
-        self.repo.create_rollback_log(
-            RollbackLogRecord(
-                target_type=scope_str,
-                target_value=target_value,
-                executed_at=utc_now_iso(),
-                ops_reverted=reverted,
-                status=status_str,
-                details_json=json.dumps([self._detail(r) for r in results]),
+        try:
+            if skipped:
+                self.engine.abort_transaction(tx.tx_id)
+            else:
+                self.engine.commit_transaction(tx.tx_id)
+            self.engine.finish_run(run.run_id, RunStatus.COMPLETED if not skipped else RunStatus.ABORTED)
+            self.repo.create_rollback_log(
+                RollbackLogRecord(
+                    target_type=scope_str,
+                    target_value=target_value,
+                    executed_at=utc_now_iso(),
+                    ops_reverted=reverted,
+                    status=status_str,
+                    details_json=json.dumps([self._detail(r) for r in results]),
+                )
             )
-        )
+        except Exception:
+            if not interrupted:
+                raise
         return RollbackSummary(
             scope=scope_str,
             target_value=target_value,
@@ -165,10 +184,11 @@ class RollbackManager:
         if not self.platform.path_exists(dst):
             return self._result(op, src, "SKIPPED_NOT_FOUND", warning="Destination file does not exist on disk")
 
-        if self._is_modified(op) and not relocate_modified:
+        current_id = self._current_id(dst)
+        if not relocate_modified and self._is_modified(op, current_id):
             return self._result(
                 op, dst, "SKIPPED_MODIFIED",
-                warning="Destination was modified by user post-move; skipping without relocate_modified",
+                warning="Destination is not provably the moved file, unchanged; skipping without relocate_modified",
             )
 
         target = src
@@ -178,10 +198,16 @@ class RollbackManager:
             collision_renamed = True
 
         # Same protocol as a forward move: PREPARED row first, then the move, then COMMITTED.
-        self.engine.execute_move(dst, target, rb_tx_id, rb_run_id)
+        self.engine.execute_move(dst, target, rb_tx_id, rb_run_id, expected_file_id=current_id)
         # If this write fails after the move, the compensating row is COMMITTED and a later
         # rollback of the original finds nothing at dst (SKIPPED_NOT_FOUND) instead of moving twice.
-        self.repo.update_operation_state(op.op_id, OpState.ROLLED_BACK)
+        try:
+            self.repo.update_operation_state(op.op_id, OpState.ROLLED_BACK)
+        except Exception as exc:
+            return self._result(
+                op, target, "FAILED", collision_renamed=collision_renamed, file_returned=True,
+                warning=f"File restored; original journal not updated: {type(exc).__name__}: {exc}",
+            )
 
         try:
             self.purge_manager.purge_empty_directory(dst.parent, confirmed=True)
@@ -189,20 +215,24 @@ class RollbackManager:
             pass  # an emptied category folder that stays behind is harmless
         return self._result(op, target, "ROLLED_BACK", collision_renamed=collision_renamed)
 
-    def _is_modified(self, op: OperationRecord) -> bool:
-        """True unless the file at dst is provably the one that was moved."""
+    def _current_id(self, path: Path) -> str | None:
+        try:
+            return str(self.platform.get_file_id(path))
+        except Exception:
+            return None
+
+    def _is_modified(self, op: OperationRecord, current_id: str | None) -> bool:
+        """True unless the file at dst is provably the one that was moved, unchanged.
+
+        A missing id on either side proves nothing, so it counts as modified.
+        """
+        if not op.src_file_id or current_id != op.src_file_id:
+            return True
         try:
             stat = self.platform.stat_file(op.dst)
         except PlatformFileNotFoundError:
             return True
-        if stat.size != op.file_size or stat.mtime != op.src_mtime:
-            return True
-        if op.src_file_id:
-            try:
-                return str(self.platform.get_file_id(op.dst)) != op.src_file_id
-            except Exception:
-                return True
-        return False
+        return stat.size != op.file_size or stat.mtime != op.src_mtime
 
     def _generate_restored_name(self, original_src: Path) -> Path:
         """Generates 'name (restored 1).ext' avoiding collisions (Invariant I2)."""
@@ -221,6 +251,7 @@ class RollbackManager:
         *,
         collision_renamed: bool = False,
         warning: str | None = None,
+        file_returned: bool = False,
     ) -> OperationRollbackResult:
         return OperationRollbackResult(
             op_id=op.op_id,
@@ -230,6 +261,7 @@ class RollbackManager:
             status=status,
             collision_renamed=collision_renamed,
             warning=warning,
+            file_returned=file_returned,
         )
 
     @staticmethod

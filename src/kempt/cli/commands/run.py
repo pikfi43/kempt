@@ -73,7 +73,7 @@ def format_event_text(event: RunEvent) -> str | None:
     default=None,
     help="Directory holding the journal database and state.",
 )
-@click.option("--scheduled", is_flag=True, help="Honor the enabled setting and mode for daily cleanup.")
+@click.option("--scheduled", is_flag=True, help="Honor the schedule. Explicit dry-run can only narrow it to a preview.")
 @click.option("--cancel-token", type=click.UUID, default=None, hidden=True)
 # Accepted only so that scheduled tasks created by older versions keep working.
 @click.option("--job", "job_name", type=click.Choice([PERSONAL_JOB]), default=None, hidden=True)
@@ -104,7 +104,8 @@ def run_cmd(
     if scheduled:
         if not personal.enabled:
             sys.exit(0)
-        mode = personal.mode
+        if mode != "dry-run":
+            mode = personal.mode
 
     finished_stats: dict[str, int] = {}
 

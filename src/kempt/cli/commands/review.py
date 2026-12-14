@@ -89,6 +89,14 @@ def personal_action(
             item = pending_review(conn.raw, inbox, path)
             if item is None or item.key != key:
                 raise click.ClickException(t("review.item_changed"))
+            expected_id = None
+            if action in ("move", "return"):
+                try:
+                    expected_id = str(platform.get_file_id(path))
+                except Exception:
+                    expected_id = None  # volume without file ids, as in the engine
+                if personal_file_key(path, path.lstat()) != item.key:
+                    raise click.ClickException(t("review.item_changed"))
             records: list[tuple[str, str | None, str, str, str]] = []
             if action == "confirm":
                 reason, status = CONFIRMED, "approved"
@@ -121,7 +129,9 @@ def personal_action(
                 run = engine.begin_run(job_name="review-return", acquire_mutex=False)
                 tx = engine.begin_transaction(run.run_id)
                 try:
-                    move = engine.execute_move(path, dst, tx.tx_id, run.run_id)
+                    move = engine.execute_move(
+                        path, dst, tx.tx_id, run.run_id, expected_file_id=expected_id
+                    )
                     engine.commit_transaction(tx.tx_id)
                     if item.op_id:
                         repo.update_operation_state(item.op_id, OpState.ROLLED_BACK)
@@ -172,7 +182,9 @@ def personal_action(
                 run = engine.begin_run(job_name="review-move", acquire_mutex=False)
                 tx = engine.begin_transaction(run.run_id)
                 try:
-                    move = engine.execute_move(path, dst, tx.tx_id, run.run_id)
+                    move = engine.execute_move(
+                        path, dst, tx.tx_id, run.run_id, expected_file_id=expected_id
+                    )
                     engine.commit_transaction(tx.tx_id)
                     engine.finish_run(run.run_id, RunStatus.COMPLETED, stats_json='{"moves": 1}')
                 except Exception as exc:

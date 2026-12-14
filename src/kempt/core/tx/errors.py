@@ -15,6 +15,10 @@ class JournalUpdateError(TransactionEngineError):
     """A file moved but its committed state could not be written."""
 
 
+class MoveOutcomeUnknownError(JournalUpdateError):
+    """The platform did not confirm the rename; reconcile PREPARED before retrying."""
+
+
 class JournalWriteError(TransactionEngineError):
     """The journal could not record an operation, so no file was touched."""
 

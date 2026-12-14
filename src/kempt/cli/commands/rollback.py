@@ -44,6 +44,7 @@ def parse_since(raw: str, *, force: bool, now: datetime | None = None) -> str:
 @click.command(name="rollback")
 @click.option("--tx", "tx_id", help="Rollback specific transaction ID.")
 @click.option("--run", "run_id", help="Rollback entire run ID.")
+@click.option("--expect-op", hidden=True)
 @click.option("--file", "file_path", help="Rollback operations involving a specific file path.")
 @click.option(
     "--since",
@@ -72,6 +73,7 @@ def rollback_cmd(
     tx_id: str | None,
     run_id: str | None,
     file_path: str | None,
+    expect_op: str | None,
     since_time: str | None,
     relocate_modified: bool,
     force: bool,
@@ -87,6 +89,10 @@ def rollback_cmd(
 
     scope: RollbackTarget
     target_val: str
+
+    scopes = [value for value in (tx_id, run_id, file_path, since_time) if value is not None]
+    if len(scopes) != 1 or not scopes[0].strip():
+        raise click.UsageError(t("rollback.no_scope"))
 
     if tx_id:
         scope = RollbackTarget.TX
@@ -104,33 +110,46 @@ def rollback_cmd(
         click.echo(t("rollback.no_scope"), err=True)
         sys.exit(1)
 
-    conn = open_journal(journal_path)
     platform = get_platform()
-    mgr = RollbackManager(repository=conn, platform_inst=platform)
+    conn = None
 
     try:
         mutex = platform.acquire_runner_mutex(timeout_ms=500)
     except Exception as exc:
         raise click.ClickException(t("rollback.busy", error=exc)) from exc
     try:
+        conn = open_journal(journal_path)
+        mgr = RollbackManager(repository=conn, platform_inst=platform)
+        if expect_op is not None:
+            if not expect_op or scope != RollbackTarget.FILE:
+                raise click.UsageError(t("rollback.no_scope"))
+            candidates = mgr.repo.list_committed_operations_for_rollback_file(target_val)
+            if expect_op not in [op.op_id for op in candidates]:
+                raise click.ClickException(t("rollback.changed"))
         summary = mgr.rollback(
             scope=scope,
             target_value=target_val,
             relocate_modified=relocate_modified,
+            only_op_id=expect_op,
         )
         now = utc_now_iso()
         for result in summary.results:
-            if result.status != "ROLLED_BACK" or not result.restored_to.is_file():
+            returned = result.status == "ROLLED_BACK" or result.file_returned
+            if not returned or not result.restored_to.is_file():
                 continue
             key = personal_file_key(result.restored_to, result.restored_to.stat())
-            conn.execute(
-                """INSERT INTO review_queue
-                   (item_id,src_path,tier,reason,status,created_at,resolved_at)
-                   VALUES (?,?,'L1',?,'rejected',?,?)
-                   ON CONFLICT(item_id) DO UPDATE SET reason=excluded.reason,
-                   status=excluded.status,resolved_at=excluded.resolved_at""",
-                (key, str(result.restored_to), RETURNED, now, now),
-            )
+            try:
+                conn.execute(
+                    """INSERT INTO review_queue
+                       (item_id,src_path,tier,reason,status,created_at,resolved_at)
+                       VALUES (?,?,'L1',?,'rejected',?,?)
+                       ON CONFLICT(item_id) DO UPDATE SET reason=excluded.reason,
+                       status=excluded.status,resolved_at=excluded.resolved_at""",
+                    (key, str(result.restored_to), RETURNED, now, now),
+                )
+            except Exception as exc:
+                # The file is already back; still print the summary.
+                click.echo(t("rollback.warning", warning=exc), err=True)
         l2_path = dt_dir / "l2_profiles.json"
         if l2_path.is_file():
             try:
@@ -152,8 +171,11 @@ def rollback_cmd(
             except Exception:
                 pass
     finally:
-        mutex.release()
-        conn.close()
+        try:
+            if conn is not None:
+                conn.close()
+        finally:
+            mutex.release()
 
     click.echo("\n" + t("rollback.summary", scope=summary.scope.upper(), target=summary.target_value))
     click.echo(t("rollback.reverted", count=summary.reverted_count))

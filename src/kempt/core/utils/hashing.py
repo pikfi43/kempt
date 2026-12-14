@@ -40,6 +40,8 @@ def hash_file_blake3(path: Path | str, chunk_size: int = DEFAULT_HASH_CHUNK_SIZE
         FileNotFoundError: If the file does not exist.
         PermissionError: If read access is denied.
     """
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
     p = Path(path)
     hasher = get_hasher()
     with p.open("rb") as f:

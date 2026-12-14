@@ -116,6 +116,8 @@ class JournalConnection:
         """Executes multiple SQL statements separated by semicolons."""
         with self._lock:
             try:
+                if self.in_transaction:
+                    raise DatabaseError("executescript cannot preserve an active transaction")
                 return self.raw.executescript(sql_script)
             except sqlite3.OperationalError as e:
                 err_msg = str(e).lower()
@@ -162,7 +164,7 @@ class JournalConnection:
                     yield self
                     if self.raw.in_transaction:
                         self.execute("COMMIT")
-                except Exception:
+                except BaseException:
                     with contextlib.suppress(Exception):
                         if self.raw.in_transaction:
                             self.execute("ROLLBACK")
@@ -177,7 +179,7 @@ class JournalConnection:
                 try:
                     yield self
                     self.execute(f"RELEASE SAVEPOINT {sp_name}")
-                except Exception:
+                except BaseException:
                     with contextlib.suppress(Exception):
                         self.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
                         self.execute(f"RELEASE SAVEPOINT {sp_name}")
@@ -272,6 +274,10 @@ def open_journal(
     if auto_migrate and not read_only:
         from kempt.core.db.schema import apply_migrations
 
-        apply_migrations(conn)
+        try:
+            apply_migrations(conn)
+        except BaseException:
+            conn.close()
+            raise
 
     return conn

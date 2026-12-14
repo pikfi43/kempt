@@ -53,6 +53,14 @@ jobs:
           # Exit code 30 was the expected result above; do not let it fail the step.
           exit 0
 
+      - name: Verify a fresh journal, move and rollback from the ZIP
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          Expand-Archive -LiteralPath dist/Kempt-win64.zip -DestinationPath $out
+          python packaging/smoke_worker.py (Join-Path $out "Kempt/worker/KemptCLI/KemptCLI.exe")
+          if ($LASTEXITCODE -ne 0) { throw "Packaged round trip failed" }
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

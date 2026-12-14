@@ -143,21 +143,14 @@ def apply_migrations(conn: JournalConnection) -> int:
     Returns:
         Number of newly applied migrations.
     """
-    current_ver = get_current_user_version(conn)
     applied_count = 0
-
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            applied_at TEXT NOT NULL,
-            checksum TEXT NOT NULL
-        );
-    """)
 
     migrations_dir = Path(__file__).parent / "migrations"
 
     with conn.transaction(mode="IMMEDIATE"):
+        current_ver = get_current_user_version(conn)
+        if current_ver > CURRENT_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported journal schema version: {current_ver}")
         for ver in sorted(MIGRATION_REGISTRY.keys()):
             if ver <= current_ver:
                 continue

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -127,14 +128,15 @@ class JournalRepository:
     # -------------------------------------------------------------------------
     def create_operation(self, op: OperationRecord) -> None:
         state_val = op.state.value if isinstance(op.state, OpState) else op.state
-        self.conn.execute(
+        result = self.conn.execute(
             """
             INSERT INTO operations (
                 op_id, tx_id, run_id, src_path, dst_path, staging_path,
                 file_size, src_mtime, src_file_id, state, is_cross_volume,
                 hash_blake3, error_msg, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM transactions WHERE tx_id = ? AND run_id = ?)
             """,
             (
                 op.op_id,
@@ -152,8 +154,12 @@ class JournalRepository:
                 op.error_msg,
                 op.created_at,
                 op.updated_at,
+                op.tx_id,
+                op.run_id,
             ),
         )
+        if result.rowcount != 1:
+            raise sqlite3.IntegrityError("Transaction does not belong to this run")
 
     def update_operation_state(
         self,
@@ -167,7 +173,7 @@ class JournalRepository:
         now = utc_now_iso()
         staging_val = str(staging_path) if staging_path is not None else None
 
-        self.conn.execute(
+        result = self.conn.execute(
             """
             UPDATE operations
             SET state = ?,
@@ -179,6 +185,8 @@ class JournalRepository:
             """,
             (state_val, error_msg, hash_blake3, staging_val, now, op_id),
         )
+        if result.rowcount != 1:
+            raise ValueError("Operation not found")
 
     def get_operation(self, op_id: str) -> OperationRecord | None:
         row = self.conn.fetchone("SELECT * FROM operations WHERE op_id = ?", (op_id,))

@@ -555,6 +555,7 @@ def build_personal_plan(
                 ):
                     category = "review"
                     l2_routed = False
+                    l2_profile_id = None
                     review_reason = t("plan.exact_copy")
                     if not (review := inbox.routes.get("review")):
                         plan.skipped_count += 1

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import os
 import platform
 import sqlite3
 import sys
@@ -329,7 +328,7 @@ class DoctorSuite:
             )
 
     def check_mutex_creation(self) -> DiagnosticResult:
-        test_mutex_name = r"Local\Kempt_Doctor_Probe"
+        test_mutex_name = r"Global\Kempt_Doctor_Probe"
         try:
             lock = self.platform.acquire_runner_mutex(name=test_mutex_name)
             lock.release()
@@ -425,8 +424,13 @@ class DoctorSuite:
     # --- Check 8: Database Integrity ---
     def check_database_integrity(self, app_data_dir: Path | None = None) -> list[DiagnosticResult]:
         res: list[DiagnosticResult] = []
-        base = app_data_dir or (Path(os.environ.get("APPDATA", ".")) / "Kempt")
-        store_dir = base / "store"
+        from kempt.core.config.loader import get_default_data_dir
+
+        store_dir = get_default_data_dir() if app_data_dir is None else app_data_dir / "data"
+        if app_data_dir is not None and not (store_dir / "journal.db").exists():
+            legacy = app_data_dir / "store"
+            if (legacy / "journal.db").is_file():
+                store_dir = legacy
 
         for db_name in ("journal.db",):
             db_path = store_dir / db_name
@@ -444,7 +448,7 @@ class DoctorSuite:
 
             conn = None
             try:
-                conn = sqlite3.connect(str(db_path))
+                conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
                 cursor = conn.cursor()
                 cursor.execute("PRAGMA quick_check")
                 row = cursor.fetchone()

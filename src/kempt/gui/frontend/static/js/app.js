@@ -441,6 +441,8 @@ async function start(dryRun) {
     await call("personal_run", dryRun);
   } catch (error) {
     state.action = null;
+    $("run-progress").hidden = true;
+    $("cancel-run").hidden = true;
     $("run-state").textContent = t("ui.run_state_error");
     $("run-summary").textContent = error.message;
     updateControls();
@@ -515,7 +517,10 @@ function onFinished(code) {
     if (stats.warnings) counts.push(t("ui.count_warnings", { n: number.format(stats.warnings) }));
     $("run-summary").textContent = counts.join(" · ");
   }
-  if (action === "cleanup") $("plan-container").hidden = true;
+  if (action === "cleanup") {
+    $("plan-container").hidden = true;
+    $("plan").replaceChildren();
+  }
   call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
 }
 
@@ -689,7 +694,7 @@ async function refreshHistory() {
               state.action = "rollback";
               updateControls();
               try {
-                await call("personal_rollback_file", op.dst_path);
+                await call("personal_rollback_file", op.dst_path, op.op_id);
                 notify(t("ui.history_returning_file"));
               } catch (error) {
                 state.action = null;

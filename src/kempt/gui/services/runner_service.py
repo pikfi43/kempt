@@ -69,10 +69,10 @@ class RunnerService(QObject):
         self._start(["rollback", "--run", run_id, "--data-dir", str(self.data_dir)])
         return {"ok": True}
 
-    def start_rollback_file(self, file_path: str) -> dict[str, Any]:
+    def start_rollback_file(self, file_path: str, op_id: str) -> dict[str, Any]:
         if self.is_running:
             return {"ok": False, "message": t("service.busy")}
-        self._start(["rollback", "--file", file_path, "--data-dir", str(self.data_dir)])
+        self._start(["rollback", "--file", file_path, "--expect-op", op_id, "--data-dir", str(self.data_dir)])
         return {"ok": True}
 
     def start_review(self, action: str, root: str, path: str, key: str, target_folder: str = "") -> dict[str, Any]:
@@ -94,11 +94,16 @@ class RunnerService(QObject):
         return {"ok": True}
 
     def _start(self, args: list[str], cancel_file: Path | None = None) -> None:
+        executable, args = cli_command(["--lang", get_language(), *args])
         self._stdout = b""
         self._cancel_file = cancel_file
         self.is_running = True
-        executable, args = cli_command(["--lang", get_language(), *args])
-        self.process.start(executable, args)
+        try:
+            self.process.start(executable, args)
+        except Exception:
+            self.is_running = False
+            self._cancel_file = None
+            raise
 
     def cancel_run(self) -> dict[str, Any]:
         """Requests cooperative cancellation after the current atomic file operation finishes."""

@@ -72,7 +72,12 @@ class FileScanner:
 
     def scan_path(self, root: Path | str, recursive: bool = True) -> Generator[FileMetadata, None, None]:
         """Scans root (recursively if recursive=True) and yields S0 FileMetadata objects."""
-        root_path = Path(root).resolve()
+        original = Path(root).absolute()
+        if self.skip_reparse_points:
+            for component in (*reversed(original.parents), original):
+                if self.platform.path_exists(component) and self.platform.is_reparse_point(component):
+                    return
+        root_path = original.resolve()
         if not root_path.exists():
             return
 
@@ -138,9 +143,6 @@ class FileScanner:
         if self.skip_reparse_points and is_reparse:
             return None
 
-        # Cloud placeholder check (Invariant I12)
-        is_cloud = self.platform.is_cloud_placeholder(file_path)
-
         is_hidden = entry.name.startswith(".")
         if hasattr(st, "st_file_attributes") and (st.st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN):
             is_hidden = True
@@ -154,12 +156,14 @@ class FileScanner:
             if age < self.min_age_seconds:
                 return None
 
-        mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
+        mtime_ns = st.st_mtime_ns
+        is_cloud = self.platform.is_cloud_placeholder(file_path)
         file_id_str = None
-        try:
-            file_id_str = str(self.platform.get_file_id(file_path))
-        except Exception:
-            pass
+        if not is_cloud:
+            try:
+                file_id_str = str(self.platform.get_file_id(file_path))
+            except Exception:
+                pass
 
         ext = file_path.suffix.lower()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from contextlib import closing, nullcontext, suppress
 from pathlib import Path
@@ -128,7 +129,7 @@ class PersonalService:
                 "samples": len(prof.exemplars),
                 "total_decisions": prof.total_decisions,
                 "successful_decisions": prof.successful_decisions,
-                "wilson_pct": round(
+                "wilson_pct": math.floor(
                     wilson_lower_bound(prof.successful_decisions, prof.total_decisions) * 100
                 ),
                 "is_demoted": prof.is_demoted,
@@ -251,7 +252,11 @@ class PersonalService:
         except Exception:
             save_personal(self.config_dir, previous)
             raise
-        return self.get()
+        try:
+            return self.get()
+        except Exception as exc:
+            # Both settings and task changes have already succeeded.
+            raise RuntimeError(t("settings.refresh_failed", error=exc)) from exc
 
     def add_inbox(self, path: str) -> dict[str, Any]:
         return suggested_inbox(Path(path), Path(path).name).model_dump(mode="json")

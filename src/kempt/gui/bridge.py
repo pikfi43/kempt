@@ -141,9 +141,9 @@ class KemptBridge(QObject):
     def personal_rollback(self, run_id: str) -> str:
         return self._personal_reply(self.runner_svc.start_rollback, run_id)
 
-    @Slot(str, result=str)
-    def personal_rollback_file(self, file_path: str) -> str:
-        return self._personal_reply(self.runner_svc.start_rollback_file, file_path)
+    @Slot(str, str, result=str)
+    def personal_rollback_file(self, file_path: str, op_id: str) -> str:
+        return self._personal_reply(self.runner_svc.start_rollback_file, file_path, op_id)
 
     @Slot(str, result=str)
     def personal_run_operations(self, run_id: str) -> str:

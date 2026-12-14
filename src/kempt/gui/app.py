@@ -162,7 +162,13 @@ class MainWindow(QMainWindow):
 
     def _tray_run(self, dry_run: bool) -> None:
         self._restore_from_tray()
-        self.bridge.personal_run(dry_run)
+        # Share the page's readiness, pause, confirmation and progress handling.
+        button = "preview" if dry_run else "cleanup"
+        self.view.page().runJavaScript(
+            "if (!document.querySelector('dialog[open]')) { "
+            "document.querySelector('[data-view=home]')?.click(); "
+            f"document.getElementById('{button}')?.click(); }}"
+        )
 
     def _quit_app(self) -> None:
         if self.bridge.runner_svc.is_running:

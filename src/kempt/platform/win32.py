@@ -498,12 +498,7 @@ class Win32Platform:
     ) -> MutexLock:
         h = kernel32.CreateMutexW(None, True, name)
         err = ctypes.get_last_error()
-        # Fallback to Local\ if unprivileged account cannot create in Global\
-        if not h and err == ERROR_ACCESS_DENIED and name.startswith("Global\\"):
-            local_name = "Local\\" + name[7:]
-            h = kernel32.CreateMutexW(None, True, local_name)
-            err = ctypes.get_last_error()
-            name = local_name
+        # A different namespace cannot enforce the same single-writer invariant.
         if not h:
             raise MutexAcquisitionError(
                 f"Failed to create mutex {name}: Win32 error {err}", win32_code=err
@@ -518,12 +513,7 @@ class Win32Platform:
     def get_power_status(self) -> PowerStatus:
         s = SYSTEM_POWER_STATUS()
         if not kernel32.GetSystemPowerStatus(ctypes.byref(s)):
-            return PowerStatus(
-                is_ac_online=True,
-                battery_percent=100,
-                has_battery=False,
-                is_charging=False,
-            )
+            raise PlatformError("GetSystemPowerStatus failed", win32_code=ctypes.get_last_error())
         return PowerStatus(
             is_ac_online=(s.ACLineStatus == 1),
             battery_percent=s.BatteryLifePercent,
@@ -545,7 +535,7 @@ class Win32Platform:
         state = wintypes.DWORD()
         hr = shell32.SHQueryUserNotificationState(ctypes.byref(state))
         if hr != 0:
-            return False
+            raise PlatformError(f"SHQueryUserNotificationState failed: HRESULT {hr}")
         # QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4
         # Deliberately excludes QUNS_APP=7 (normal UWP/Windows 11 foreground app).
         return state.value in (2, 3, 4)

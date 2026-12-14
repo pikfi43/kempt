@@ -30,6 +30,20 @@ def get_task_scheduler_service() -> Any:
         return None
 
 
+def _is_missing_task(exc: Exception) -> bool:
+    """True only for "file/path not found".
+
+    pywin32 reports Schedule.Service failures as DISP_E_EXCEPTION in ``hresult``; the real
+    code is the scode in ``excepinfo``.
+    """
+    codes = [getattr(exc, "hresult", None)]
+    if info := getattr(exc, "excepinfo", None):
+        codes.append(info[5])
+    return isinstance(exc, FileNotFoundError) or any(
+        isinstance(code, int) and (code & 0xFFFFFFFF) in (0x80070002, 0x80070003) for code in codes
+    )
+
+
 def get_kempt_folder(scheduler: Any) -> Any:
     """Retrieves or creates the '\\Kempt' folder in Task Scheduler."""
     root = scheduler.GetFolder("\\")
@@ -67,7 +81,10 @@ def apply_personal_task(settings: PersonalSettings, config_dir: Path, data_dir: 
     if scheduler is None:
         raise RuntimeError(t("scheduler.unavailable"))
     if not settings.enabled:
-        if verify_task(name)["registered"]:
+        status = verify_task(name)
+        if not status["registered"] and status["state"] != "Absent":
+            raise RuntimeError(t("scheduler.unavailable"))
+        if status["registered"]:
             scheduler.GetFolder("\\Kempt").GetTask(name).Enabled = False
         return
 
@@ -93,7 +110,7 @@ def apply_personal_task(settings: PersonalSettings, config_dir: Path, data_dir: 
 
 def personal_task_status(settings: PersonalSettings, config_dir: Path, data_dir: Path) -> dict[str, Any]:
     result = verify_task(personal_task_name(config_dir, data_dir))
-    result["matches_config"] = not settings.enabled and not result["registered"]
+    result["matches_config"] = not settings.enabled and result["state"] == "Absent"
     if result["xml_raw"]:
         # Task XML comes from the local Task Scheduler for Kempt's own task, not from a file.
         root = ET.fromstring(result["xml_raw"].strip())  # nosec B314
@@ -125,7 +142,14 @@ def verify_task(name: str) -> dict[str, Any]:
     try:
         scheduler = get_task_scheduler_service()
         if scheduler:
-            task = scheduler.GetFolder("\\Kempt").GetTask(name)
+            try:
+                task = scheduler.GetFolder("\\Kempt").GetTask(name)
+            except Exception as exc:
+                # Only explicit file/path-not-found results confirm absence.
+                if _is_missing_task(exc):
+                    result["state"] = "Absent"
+                    return result
+                raise
             result["registered"] = True
             # Task Scheduler exposes the next run as a Windows local wall time.
             next_run = task.NextRunTime
@@ -146,6 +170,6 @@ def verify_task(name: str) -> dict[str, Any]:
             if res.returncode == 0 and res.stdout:
                 result["registered"] = True
                 result["xml_raw"] = res.stdout
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, UnicodeError):
             pass
     return result
