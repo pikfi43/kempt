@@ -16,7 +16,7 @@ def check(condition, message):
 
 def smoke(worker: Path) -> None:
     with TemporaryDirectory(prefix="kempt-") as folder:
-        base = Path(folder)
+        base = Path(folder).resolve()  # CI's TEMP is an 8.3 name, which the path policy refuses
         cfg, data, inbox = base / "cfg", base / "data", base / "Inbox"
         cfg.mkdir()
         inbox.mkdir()
