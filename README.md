@@ -4,17 +4,16 @@
 
 English | [Русский](docs/README.ru.md)
 
-Kempt sorts files from folders selected in Windows. Desktop and Downloads have separate routes. For example, a report from the Desktop goes to its `Documents` subfolder, and an archive from Downloads goes to `Downloads\Archives`.
+Kempt is a Windows app that sorts your Desktop, Downloads, or other folders you choose. **See where each file will go before moving anything.** If you change your mind, use the run history to restore files whose original paths are still free.
 
-## Interface language
+[**Download Kempt for Windows**](https://github.com/pikfi43/kempt/releases/latest) · Windows 10/11 · No separate Python installation
 
-The interface is available in English (default) and Russian. Change the language in the settings. On the command line, pass `--lang en|ru`, for example:
+## Quick start
 
-```powershell
-python -m kempt --lang ru run --mode dry-run
-```
-
-The selected language is stored as `language` in `personal.toml`.
+1. **Choose a folder.** A small test folder with copies is a good place to start.
+2. **Preview.** Click **Check files** to see the proposed destinations and why they were picked. For example, an archive in Downloads can go to `Downloads\Archives`.
+3. **Sort.** Click **Start cleanup** and confirm to apply your saved rules.
+4. **Undo if needed.** Go to **History**, select the run, and restore files whose original locations are free.
 
 ## Download
 
@@ -55,6 +54,16 @@ The **Help** section contains a four-step guide:
 2. Preview the plan in dry-run mode.
 3. Run cleanup.
 4. Roll back changes if needed.
+
+## Interface language
+
+The interface is available in English (default) and Russian. Change the language in the settings. On the command line, pass `--lang en|ru`, for example:
+
+```powershell
+python -m kempt --lang ru run --mode dry-run
+```
+
+The selected language is stored as `language` in `personal.toml`.
 
 ## Running from source
 
