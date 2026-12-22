@@ -272,6 +272,7 @@ class PersonalSettings(BaseModel):
     idle_minutes: int = Field(default=0, ge=0, le=120)
     skip_fullscreen: bool = False
     max_gb: float = Field(default=10.0, gt=0.0, le=500.0)
+    read_content: bool = True  # look inside documents for topics, projects and hints
     inboxes: list[Inbox] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
@@ -331,7 +332,7 @@ def check_inbox(path: Path, guard: PolicyGuard) -> None:
 
 def plan_fingerprint(settings: PersonalSettings) -> str:
     """Changes when any rule that decides what moves where changes."""
-    rules = settings.model_dump_json(include={"inboxes", "min_age_minutes", "max_gb"})
+    rules = settings.model_dump_json(include={"inboxes", "min_age_minutes", "max_gb", "read_content"})
     return sha256(rules.encode()).hexdigest()
 
 
@@ -359,6 +360,9 @@ def build_personal_plan(
         return pause_file.exists() or (stop_requested is not None and stop_requested())
 
     read_text = read_document or extract_document_text
+    if not settings.read_content:
+        def read_text(_path: Path, _size: int) -> tuple[str | None, str]:
+            return None, ""
     scanner = FileScanner(
         platform=platform,
         min_age_seconds=settings.min_age_minutes * 60,
@@ -417,7 +421,6 @@ def build_personal_plan(
                 progress(scanned)
             name = meta.name.casefold()
             l2_profile_id: str | None = None
-            l2_routed = False
             try:
                 info = meta.path.lstat()
             except OSError:
@@ -562,39 +565,22 @@ def build_personal_plan(
                         source_domain=source_domain,
                         source_root=root,
                     )
-                    if pred.project_id and pred.target_dir:
+                    # A learned profile is only ever a hint: it never changes where a file goes.
+                    if pred.project_id and pred.similarity_score >= 0.50:
                         prof = l2_classifier.projects.get(pred.project_id)
                         prof_label = (prof.label or pred.project_id) if prof else pred.project_id
-                        candidate = Path(pred.target_dir)
-                        if not candidate.is_absolute():
-                            candidate = root / candidate
-                        if (
-                            pred.can_automate
-                            and root in candidate.parents
-                            and not is_link(candidate)
-                            and (not candidate.exists() or candidate.is_dir())
-                        ):
-                            target = candidate
-                            l2_routed = True
-                            review_reason = None
+                        hint = t("plan.l2_suggest", label=prof_label, pct=round(pred.similarity_score * 100))
+                        if category == "review":
                             l2_profile_id = pred.project_id
-                            pct = round(pred.similarity_score * 100)
-                            explanation = t(
-                                "plan.l2_profile",
-                                label=prof_label,
-                                pct=pct,
-                                wilson=f"{pred.wilson_confidence:.2f}",
-                            )
-                        elif pred.similarity_score >= 0.50 and category == "review":
-                            l2_profile_id = pred.project_id
-                            pct = round(pred.similarity_score * 100)
-                            review_reason = t("plan.l2_suggest", label=prof_label, pct=pct)
+                            review_reason = hint
+                        else:
+                            explanation = f"{explanation}. {hint}"
                 if in_documents and (category != "documents" or target == documents):
                     plan.skipped_count += 1
                     continue
                 dst = target / meta.name
                 if (
-                    (category != "review" or l2_routed)
+                    category != "review"
                     and dst.name.casefold() in names_in(target)
                     and dst.is_file()
                     and not is_link(dst)
@@ -604,7 +590,6 @@ def build_personal_plan(
                     == hash_file_blake3(meta.path, stop_requested=stopping)
                 ):
                     category = "review"
-                    l2_routed = False
                     l2_profile_id = None
                     review_reason = t("plan.exact_copy")
                     if not (review := inbox.routes.get("review")):
@@ -652,7 +637,7 @@ def build_personal_plan(
                     meta.size_bytes,
                     meta.mtime,
                     file_id,
-                    "l2" if l2_routed and category == "review" else category,
+                    category,
                     review_reason=review_reason,
                     explanation=explanation,
                     l2_profile_id=l2_profile_id,

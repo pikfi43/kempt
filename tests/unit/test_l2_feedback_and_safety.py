@@ -115,7 +115,7 @@ def test_l2_feedback_loop_confirm_return_and_rollback(tmp_path: Path) -> None:
         l2.record_feedback(pid, accepted=True)
     l2.save(data / "l2_profiles.json")
 
-    # 1. Run KemptRunner on an unknown .xyz file -> L2 auto-routes & tracks op_id
+    # 1. Run KemptRunner on an unknown .xyz file -> review folder with a tracked L2 hint
     auto_file = inbox_dir / "orion_spec_new.xyz"
     auto_file.write_bytes(b"orion spec")
     runner_inst = KemptRunner(data_dir=data, event_callback=lambda _: None)
@@ -132,11 +132,12 @@ def test_l2_feedback_loop_confirm_return_and_rollback(tmp_path: Path) -> None:
             ],
         ),
     )
-    assert code == ExitCode.SUCCESS
-    moved_auto = target_dir / "orion_spec_new.xyz"
+    assert code == ExitCode.REVIEW_PENDING
+    assert not any(target_dir.iterdir())
+    moved_auto = review_dir / "orion_spec_new.xyz"
     assert moved_auto.is_file()
 
-    # Roll back that L2-routed file -> negative feedback MUST reach profile
+    # Roll back that hinted file -> negative feedback MUST reach profile
     cli_runner = CliRunner()
     rb_res = cli_runner.invoke(cli, ["rollback", "--file", str(moved_auto), "--data-dir", str(data)])
     assert rb_res.exit_code == 0, rb_res.output
@@ -147,6 +148,7 @@ def test_l2_feedback_loop_confirm_return_and_rollback(tmp_path: Path) -> None:
 
     # 2. Tracked Review item confirmed vs returned updates Wilson stats accurately
     l2_after_rb.save(data / "l2_profiles.json")
+    review_dir.mkdir(exist_ok=True)  # a rollback removes a folder it emptied
     rev_file = review_dir / "orion_guess.xyz"
     rev_file.write_bytes(b"orion guess")
     rev_key = personal_file_key(rev_file, rev_file.lstat())

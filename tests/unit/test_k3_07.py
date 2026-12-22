@@ -5,7 +5,7 @@ from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.models import FileMetadata
 
 
-def test_duplicate_review_is_not_feedback_about_topic(tmp_path, monkeypatch):
+def test_learned_profile_only_hints_and_never_routes(tmp_path, monkeypatch):
     source = tmp_path / "report.xyz"
     source.write_bytes(b"abc")
     target = tmp_path / "Project"
@@ -30,5 +30,6 @@ def test_duplicate_review_is_not_feedback_about_topic(tmp_path, monkeypatch):
         settings, platform, guard, "run", tmp_path / "pause", l2_classifier=model
     )
     move, = plan.planned_moves
-    assert move.dst.parent.name == "Review" and move.review_reason
-    assert move.l2_profile_id is None
+    # Even a perfect record does not move the file into the suggested folder by itself.
+    assert move.dst.parent.name == "Review" and "p" in move.review_reason
+    assert move.l2_profile_id == "p"

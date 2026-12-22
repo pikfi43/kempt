@@ -170,8 +170,9 @@ def test_l2_persistence_and_personal_plan_integration(tmp_path: Path) -> None:
         settings, platform, PolicyGuard(platform), "run_l2", tmp_path / "PAUSE", l2_classifier=loaded
     )
     assert len(plan.planned_moves) == 1
-    assert plan.planned_moves[0].dst.parent == target_dir
-    assert "Trained profile" in plan.planned_moves[0].explanation
+    # The profile is named as a hint; the file still follows the ordinary rules.
+    assert plan.planned_moves[0].dst.parent == inbox_dir / "Documents"
+    assert "Atlas" in plan.planned_moves[0].explanation
 
 
 def test_office_xml_with_entity_expansion_is_ignored(tmp_path: Path) -> None:
