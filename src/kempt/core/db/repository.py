@@ -13,6 +13,7 @@ from kempt.core.models.records import (
     ReviewItemRecord,
     ReviewStatus,
     RollbackLogRecord,
+    RunItemRecord,
     RunRecord,
     TransactionRecord,
     TxStatus,
@@ -133,9 +134,9 @@ class JournalRepository:
             INSERT INTO operations (
                 op_id, tx_id, run_id, src_path, dst_path, staging_path,
                 file_size, src_mtime, src_file_id, state, is_cross_volume,
-                hash_blake3, error_msg, created_at, updated_at
+                hash_blake3, error_msg, created_at, updated_at, reverses_op_id
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE EXISTS (SELECT 1 FROM transactions WHERE tx_id = ? AND run_id = ?)
             """,
             (
@@ -154,6 +155,7 @@ class JournalRepository:
                 op.error_msg,
                 op.created_at,
                 op.updated_at,
+                op.reverses_op_id,
                 op.tx_id,
                 op.run_id,
             ),
@@ -270,6 +272,59 @@ class JournalRepository:
             (timestamp_iso,),
         )
         return [OperationRecord.from_row(r) for r in rows]
+
+    # -------------------------------------------------------------------------
+    # Run items and plans
+    # -------------------------------------------------------------------------
+    def set_run_outcome(self, run_id: str, outcome: str) -> None:
+        """'stopped', 'partial', 'interrupted' or 'conflict': why a run did less than planned."""
+        self.conn.execute("UPDATE runs SET outcome = ? WHERE run_id = ?", (outcome, run_id))
+
+    def add_run_items(self, items: list[RunItemRecord]) -> None:
+        columns = RunItemRecord.__slots__
+        with self.conn.transaction():
+            self.conn.executemany(
+                f"INSERT INTO run_items ({','.join(columns)}) "  # nosec B608
+                f"VALUES ({','.join('?' * len(columns))})",
+                [tuple(getattr(item, column) for column in columns) for item in items],
+            )
+
+    def set_run_item(self, run_id: str, seq: int, status: str, detail: str | None = None) -> None:
+        self.conn.execute(
+            "UPDATE run_items SET status = ?, detail = ? WHERE run_id = ? AND seq = ?",
+            (status, detail, run_id, seq),
+        )
+
+    def list_run_items(self, run_id: str) -> list[RunItemRecord]:
+        rows = self.conn.fetchall(
+            "SELECT * FROM run_items WHERE run_id = ? ORDER BY seq", (run_id,)
+        )
+        return [RunItemRecord.from_row(r) for r in rows]
+
+    def create_plan(self, plan_id: str, run_id: str, fingerprint: str) -> None:
+        """Stores the newest preview; earlier unapplied previews are no longer offered."""
+        with self.conn.transaction():
+            self.conn.execute("UPDATE plans SET state = 'superseded' WHERE state = 'ready'")
+            self.conn.execute(
+                "INSERT INTO plans (plan_id, run_id, created_at, fingerprint, state) "
+                "VALUES (?, ?, ?, ?, 'ready')",
+                (plan_id, run_id, utc_now_iso(), fingerprint),
+            )
+
+    def claim_plan(self, plan_id: str, fingerprint: str) -> tuple[str, str | None]:
+        """Marks a ready plan used. Returns (state seen, preview run id if claimed)."""
+        with self.conn.transaction():
+            row = self.conn.fetchone(
+                "SELECT run_id, fingerprint, state FROM plans WHERE plan_id = ?", (plan_id,)
+            )
+            if row is None:
+                return "missing", None
+            if row["state"] != "ready":
+                return row["state"], None
+            if row["fingerprint"] != fingerprint:
+                return "changed", None
+            self.conn.execute("UPDATE plans SET state = 'used' WHERE plan_id = ?", (plan_id,))
+            return "ready", row["run_id"]
 
     # -------------------------------------------------------------------------
     # Review Queue

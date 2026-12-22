@@ -169,14 +169,15 @@ def test_kill_during_rollback_after_return_move(tmp_path: Path) -> None:
     assert code == 9
     assert src.read_bytes() == content and not dst.exists()
 
-    # Recovery confirms the compensating move; a second rollback must not move anything again.
+    # Recovery confirms the compensating move and closes the pair; there is nothing left to return.
     assert recover_twice(tmp_path) == [RecoveryDecision.ROLL_FORWARD]
+    assert sorted(op_states(tmp_path)) == [OpState.COMMITTED.value, OpState.ROLLED_BACK.value]
     conn = open_journal(tmp_path / "journal.db", auto_migrate=True)
     try:
         again = RollbackManager(conn, get_platform()).rollback("run", run.run_id)
     finally:
         conn.close()
-    assert [r.status for r in again.results] == ["SKIPPED_NOT_FOUND"]
+    assert again.results == []
     assert src.read_bytes() == content
 
 

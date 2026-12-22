@@ -7,12 +7,14 @@ import ctypes
 import os
 import re
 import shutil
+from collections.abc import Iterator
 from ctypes import wintypes
 from pathlib import Path
 
 from kempt.platform.base import (
     AccessDeniedError,
     AlreadyExistsError,
+    CloudPlaceholderError,
     CrossVolumeError,
     DiskFullError,
     DiskSpace,
@@ -24,6 +26,7 @@ from kempt.platform.base import (
     PlatformError,
     PlatformFileNotFoundError,
     PowerStatus,
+    ReparsePointError,
     SharingViolationError,
     VolumeInfo,
     ZoneIdentifier,
@@ -116,6 +119,39 @@ class LASTINPUTINFO(ctypes.Structure):
     ]
 
 
+# Handle-based rename
+DELETE_ACCESS = 0x00010000
+SYNCHRONIZE = 0x00100000
+FILE_LIST_DIRECTORY = 0x0001
+FILE_ADD_FILE = 0x0002
+FILE_TRAVERSE = 0x0020
+FILE_READ_ATTRIBUTES = 0x0080
+FILE_FLAG_WRITE_THROUGH = 0x80000000
+_FILE_RENAME_INFORMATION_CLASS = 10
+_CLOUD_ATTRIBUTES = (
+    FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+)
+
+
+class IO_STATUS_BLOCK(ctypes.Structure):
+    _fields_ = [("Status", ctypes.c_void_p), ("Information", ctypes.c_size_t)]
+
+
+ntdll = ctypes.WinDLL("ntdll")
+ntdll.NtSetInformationFile.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(IO_STATUS_BLOCK),
+    ctypes.c_void_p,
+    wintypes.ULONG,
+    ctypes.c_int,
+]
+ntdll.NtSetInformationFile.restype = wintypes.LONG
+ntdll.RtlNtStatusToDosError.argtypes = [wintypes.LONG]
+ntdll.RtlNtStatusToDosError.restype = wintypes.ULONG
+
+
 # Function Declarations with explicit 64-bit argtypes and restype
 kernel32.MoveFileExW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
 kernel32.MoveFileExW.restype = wintypes.BOOL
@@ -139,6 +175,14 @@ kernel32.GetFileInformationByHandle.argtypes = [
     ctypes.POINTER(BY_HANDLE_FILE_INFORMATION),
 ]
 kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+
+kernel32.GetFinalPathNameByHandleW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+]
+kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
 
 kernel32.GetVolumeInformationW.argtypes = [
     wintypes.LPCWSTR,
@@ -259,8 +303,158 @@ class Win32MutexLock:
         self.release()
 
 
+def _open_handle(path: Path, access: int, share: int, flags: int, what: str) -> int:
+    handle = kernel32.CreateFileW(
+        _to_extended_path(path, resolve=False), access, share, None, OPEN_EXISTING, flags, None
+    )
+    if handle == INVALID_HANDLE_VALUE:
+        raise _map_win32_error(ctypes.get_last_error(), path=path, message_prefix=what)
+    return handle
+
+
+def _handle_info(handle: int, path: Path) -> BY_HANDLE_FILE_INFORMATION:
+    info = BY_HANDLE_FILE_INFORMATION()
+    if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+        raise _map_win32_error(
+            ctypes.get_last_error(), path=path, message_prefix="GetFileInformationByHandle failed"
+        )
+    return info
+
+
+def _require_exact_path(handle: int, path: Path) -> None:
+    """Fails when any component of path led somewhere else (link, junction, substitution)."""
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = kernel32.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
+    if not length or length >= len(buffer):
+        raise _map_win32_error(
+            ctypes.get_last_error(), path=path, message_prefix="Cannot resolve the opened path"
+        )
+    actual = buffer.value
+    if actual.startswith("\\\\?\\UNC\\"):
+        actual = "\\\\" + actual[8:]
+    elif actual.startswith("\\\\?\\"):
+        actual = actual[4:]
+    if os.path.normcase(actual) != os.path.normcase(os.path.abspath(path)):
+        raise ReparsePointError(
+            f"Invariant I11: '{path}' leads to another location: {actual}", path=path
+        )
+
+
+class Win32PinnedMove:
+    """A source file held open so that exactly this file, unchanged, is renamed.
+
+    While the handle is open nobody can write, rename or delete the source, and the
+    destination folder cannot be renamed or replaced.
+    """
+
+    def __init__(self, src: Path) -> None:
+        self.src = Path(src)
+        self._source = _open_handle(
+            self.src,
+            DELETE_ACCESS | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_WRITE_THROUGH,
+            "Cannot hold the source file",
+        )
+        self._folder: int | None = None
+        self._folder_path: Path | None = None
+        try:
+            attributes = _handle_info(self._source, self.src).dwFileAttributes
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ReparsePointError(f"Invariant I11: source is a link: {src}", path=self.src)
+            if attributes & FILE_ATTRIBUTE_DIRECTORY:
+                raise PlatformError(f"Source is a folder, not a file: {src}", path=self.src)
+            if attributes & _CLOUD_ATTRIBUTES:
+                raise CloudPlaceholderError(
+                    f"Invariant I12: Source is cloud offline placeholder: {src}", path=self.src
+                )
+            _require_exact_path(self._source, self.src)
+        except BaseException:
+            self.close()
+            raise
+
+    def bind_destination(self, folder: Path) -> None:
+        """Opens and verifies the destination folder the rename will be relative to."""
+        folder = Path(folder)
+        handle = _open_handle(
+            folder,
+            FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_TRAVERSE | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            "Cannot hold the destination folder",
+        )
+        try:
+            attributes = _handle_info(handle, folder).dwFileAttributes
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ReparsePointError(
+                    f"Invariant I11: destination folder is a link: {folder}", path=folder
+                )
+            if not attributes & FILE_ATTRIBUTE_DIRECTORY:
+                raise PlatformError(f"Destination is not a folder: {folder}", path=folder)
+            _require_exact_path(handle, folder)
+        except BaseException:
+            kernel32.CloseHandle(handle)
+            raise
+        self._folder, self._folder_path = handle, folder
+
+    def rename(self, dst: Path) -> None:
+        """Renames the held file into the held folder. Never replaces an existing name."""
+        dst = Path(dst)
+        if self._folder is None or os.path.normcase(dst.parent) != os.path.normcase(
+            self._folder_path or ""
+        ):
+            self.bind_destination(dst.parent)
+        name = dst.name.encode("utf-16-le")
+
+        class FILE_RENAME_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("ReplaceIfExists", ctypes.c_ubyte),
+                ("RootDirectory", wintypes.HANDLE),
+                ("FileNameLength", wintypes.ULONG),
+                ("FileName", wintypes.WCHAR * (len(name) // 2 + 1)),
+            ]
+
+        request = FILE_RENAME_INFORMATION(0, self._folder, len(name), dst.name)
+        io_status = IO_STATUS_BLOCK()
+        status = ntdll.NtSetInformationFile(
+            self._source,
+            ctypes.byref(io_status),
+            ctypes.byref(request),
+            ctypes.sizeof(request),
+            _FILE_RENAME_INFORMATION_CLASS,
+        )
+        if status < 0:
+            raise _map_win32_error(
+                ntdll.RtlNtStatusToDosError(status),
+                path=dst,
+                message_prefix=f"Atomic move failed ({self.src} -> {dst})",
+            )
+
+    def close(self) -> None:
+        for attribute in ("_folder", "_source"):
+            handle = getattr(self, attribute, None)
+            if handle is not None:
+                kernel32.CloseHandle(handle)
+                setattr(self, attribute, None)
+
+
 class Win32Platform:
     """Production implementation of Platform protocol using native Win32 APIs via ctypes."""
+
+    def __init__(self) -> None:
+        self._pinned: dict[str, Win32PinnedMove] = {}
+
+    @contextlib.contextmanager
+    def pin_move(self, src: Path) -> Iterator[Win32PinnedMove]:
+        """Holds src open and verified; move_file_atomic(src, ...) then renames that handle."""
+        pin = Win32PinnedMove(src)
+        key = os.path.normcase(src)
+        self._pinned[key] = pin
+        try:
+            yield pin
+        finally:
+            self._pinned.pop(key, None)
+            pin.close()
 
     def path_exists(self, path: Path) -> bool:
         return os.path.lexists(path)
@@ -270,13 +464,16 @@ class Win32Platform:
             st = os.lstat(path)
         except FileNotFoundError as exc:
             raise PlatformFileNotFoundError(f"File not found: {path}", path=path) from exc
-        return FileStat(size=st.st_size, mtime=st.st_mtime)
+        return FileStat(size=st.st_size, mtime=st.st_mtime, mtime_ns=st.st_mtime_ns)
 
     def make_dirs(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
     def move_file_atomic(self, src: Path, dst: Path) -> None:
         """Atomic intra-volume move without replace (Invariant I2)."""
+        if pin := self._pinned.get(os.path.normcase(src)):
+            pin.rename(dst)
+            return
         src_ext = _to_extended_path(src)
         dst_ext = _to_extended_path(dst)
 

@@ -10,9 +10,9 @@ from pathlib import Path
 from kempt.core.i18n import t
 from kempt.core.personal import Inbox, check_inbox, is_link, personal_file_key
 from kempt.core.planner.policy import PolicyGuard
+from kempt.core.returned import RETURNED
 from kempt.platform import get_platform
 
-RETURNED = "personal:return"
 CONFIRMED = "personal:confirmed"
 RECYCLED = "personal:recycled"
 

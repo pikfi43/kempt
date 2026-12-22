@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,10 @@ from kempt.platform.base import (
     FileStat,
     MutexAcquisitionError,
     MutexLock,
+    PlatformError,
     PlatformFileNotFoundError,
     PowerStatus,
+    ReparsePointError,
     SharingViolationError,
     VolumeInfo,
     ZoneIdentifier,
@@ -59,6 +62,14 @@ class FakeMutexLock:
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         self.release()
+
+
+class FakePinnedMove:
+    def __init__(self, platform: FakePlatform) -> None:
+        self.platform = platform
+
+    def bind_destination(self, folder: Path) -> None:
+        self.platform._require_no_links(Path(folder))
 
 
 class FakePlatform:
@@ -163,6 +174,22 @@ class FakePlatform:
         return node
 
     # --- Platform Protocol Implementation ---
+    @contextlib.contextmanager
+    def pin_move(self, src: Path) -> Iterator[FakePinnedMove]:
+        """Same checks as the Win32 pin: an ordinary, local, existing file behind no link."""
+        node = self.nodes.get(self._normalize_key(src))
+        if node is None:
+            raise PlatformFileNotFoundError(f"File not found: {src}", path=Path(src))
+        if node.is_dir:
+            raise PlatformError(f"Source is a folder, not a file: {src}", path=Path(src))
+        self._require_no_links(Path(src))
+        yield FakePinnedMove(self)
+
+    def _require_no_links(self, path: Path) -> None:
+        for component in (path, *path.parents):
+            if self.is_reparse_point(component):
+                raise ReparsePointError(f"Invariant I11: link in path: {component}", path=component)
+
     def path_exists(self, path: Path) -> bool:
         key = self._normalize_key(path)
         return key in self.nodes or any(k.startswith(key + "\\") for k in self.nodes)
@@ -171,7 +198,7 @@ class FakePlatform:
         node = self.nodes.get(self._normalize_key(path))
         if node is None or node.is_dir:
             raise PlatformFileNotFoundError(f"File not found: {path}", path=path)
-        return FileStat(size=len(node.content), mtime=node.mtime_ns / 1e9)
+        return FileStat(size=len(node.content), mtime=node.mtime_ns / 1e9, mtime_ns=node.mtime_ns)
 
     def make_dirs(self, path: Path) -> None:
         """Directories are implicit in the in-memory filesystem."""

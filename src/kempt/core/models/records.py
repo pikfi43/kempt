@@ -132,6 +132,7 @@ class RunRecord:
     status: str = RunStatus.RUNNING.value
     stats_json: str = "{}"
     error_msg: str | None = None
+    outcome: str | None = None  # 'stopped', 'interrupted', 'conflict' or 'partial'
 
     @classmethod
     def from_row(cls, row: Any) -> RunRecord:
@@ -144,6 +145,7 @@ class RunRecord:
             status=row["status"],
             stats_json=row["stats_json"],
             error_msg=row["error_msg"],
+            outcome=row["outcome"] if "outcome" in row.keys() else None,  # noqa: SIM118
         )
 
 
@@ -187,6 +189,7 @@ class OperationRecord:
     error_msg: str | None = None
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
+    reverses_op_id: str | None = None  # set on a compensating move
 
     @property
     def src(self) -> Path:
@@ -222,7 +225,33 @@ class OperationRecord:
             error_msg=row["error_msg"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            reverses_op_id=(
+                row["reverses_op_id"] if "reverses_op_id" in row.keys() else None  # noqa: SIM118
+            ),
         )
+
+
+@dataclass(slots=True)
+class RunItemRecord:
+    """One file a run proposed or tried to move."""
+
+    run_id: str
+    seq: int
+    src_path: str
+    dst_path: str | None
+    file_size: int = 0
+    mtime_ns: int | None = None
+    file_id: str | None = None
+    rule_id: str = ""
+    review_reason: str | None = None
+    explanation: str = ""
+    l2_profile_id: str | None = None
+    status: str = "planned"
+    detail: str | None = None
+
+    @classmethod
+    def from_row(cls, row: Any) -> RunItemRecord:
+        return cls(**{key: row[key] for key in cls.__slots__})
 
 
 @dataclass(slots=True)

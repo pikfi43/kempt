@@ -10,6 +10,7 @@ import pytest
 from kempt.core.db import (
     JournalRepository,
     ReadOnlyViolationError,
+    CURRENT_SCHEMA_VERSION,
     get_current_user_version,
     open_journal,
 )
@@ -55,7 +56,7 @@ def test_wal_pragmas_and_schema_initialization(tmp_path: Path) -> None:
 
         # Check schema version
         ver = get_current_user_version(conn)
-        assert ver == 1
+        assert ver == CURRENT_SCHEMA_VERSION
 
         # Check partial index exists
         row = conn.fetchone(

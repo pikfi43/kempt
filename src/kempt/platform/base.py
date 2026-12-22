@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -30,6 +31,7 @@ class FileStat:
 
     size: int
     mtime: float
+    mtime_ns: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +195,14 @@ class MutexLock(Protocol):
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None: ...
 
 
+class PinnedMove(Protocol):
+    """A verified source file held for one rename."""
+
+    def bind_destination(self, folder: Path) -> None:
+        """Verifies (and holds) the destination folder before the rename."""
+        ...
+
+
 @runtime_checkable
 class Platform(Protocol):
     """Abstract interface isolating all Windows OS, NTFS, and hardware calls."""
@@ -215,6 +225,16 @@ class Platform(Protocol):
         ...
 
     # --- Filesystem Atomic Operations ---
+    def pin_move(self, src: Path) -> AbstractContextManager[PinnedMove]:
+        """Holds the source so that move_file_atomic renames exactly that file.
+
+        Raises:
+            ReparsePointError: If src or a parent folder is a link (I11).
+            SharingViolationError: If another process is writing or holding it (I12).
+            CloudPlaceholderError: If it is not stored locally (I12).
+        """
+        ...
+
     def move_file_atomic(self, src: Path, dst: Path) -> None:
         """Atomically renames/moves src to dst on the same volume without replacing dst.
 

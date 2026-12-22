@@ -27,6 +27,14 @@ class DestinationExistsError(TransactionEngineError):
     """Raised when destination file already exists (Invariant I2)."""
 
 
+class PolicyViolationError(TransactionEngineError):
+    """The move would cross a protected location or a link."""
+
+
+class UnsupportedFilesystemError(TransactionEngineError):
+    """The volume has no stable file ids, so the moved file could not be proven later."""
+
+
 class CrossVolumeMoveError(TransactionEngineError):
     """Moves between volumes are not supported: they would need copy and delete."""
 

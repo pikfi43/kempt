@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -11,7 +11,7 @@ def manager():
     obj = object.__new__(RollbackManager)
     obj.platform = Mock()
     obj.platform.stat_file.return_value = SimpleNamespace(size=4, mtime=10.0)
-    obj.engine, obj.repo, obj.purge_manager = Mock(), Mock(), Mock()
+    obj.engine, obj.repo, obj.purge_manager = Mock(), MagicMock(), Mock()
     return obj
 
 
@@ -31,4 +31,6 @@ def test_return_passes_expected_identity():
     obj.platform.path_exists.side_effect = lambda p: p == op.dst
     obj.platform.get_file_id.return_value = "A"
     assert obj._rollback_single_op(op, True, "tx", "run").status == "ROLLED_BACK"
-    obj.engine.execute_move.assert_called_once_with(op.dst, op.src, "tx", "run", expected_file_id="A")
+    obj.engine.execute_move.assert_called_once_with(
+        op.dst, op.src, "tx", "run", expected_file_id="A", reverses_op_id=op.op_id
+    )

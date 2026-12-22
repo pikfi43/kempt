@@ -20,6 +20,7 @@ class PlannedMove:
     review_reason: str | None = None
     explanation: str = ""
     l2_profile_id: str | None = None
+    mtime_ns: int | None = None
 
 
 @dataclass(slots=True)

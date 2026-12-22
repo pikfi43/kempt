@@ -14,7 +14,7 @@ from kempt.core.db.repository import JournalRepository
 from kempt.core.document_sort import extract_document_text
 from kempt.core.i18n import t
 from kempt.core.ml.l2_knn import L2KNNClassifier, scoped_profile_id
-from kempt.core.models.records import OpState, RunStatus, utc_now_iso
+from kempt.core.models.records import OpState, RunItemRecord, RunStatus, utc_now_iso
 from kempt.core.personal import (
     check_inbox,
     extract_domain_from_url,
@@ -24,7 +24,7 @@ from kempt.core.personal import (
 )
 from kempt.core.personal_review import CONFIRMED, RECYCLED, RETURNED, pending_review
 from kempt.core.planner.policy import PolicyGuard
-from kempt.core.tx import TransactionEngine
+from kempt.core.tx import CrashRecoveryEngine, TransactionEngine
 from kempt.core.utils.naming import sanitize_filename_component
 from kempt.platform import get_platform
 
@@ -86,6 +86,7 @@ def personal_action(
         raise click.ClickException(t("review.busy")) from exc
     try:
         with open_journal(data / "journal.db") as conn:
+            CrashRecoveryEngine(conn, platform).recover()
             item = pending_review(conn.raw, inbox, path)
             if item is None or item.key != key:
                 raise click.ClickException(t("review.item_changed"))
@@ -130,11 +131,10 @@ def personal_action(
                 tx = engine.begin_transaction(run.run_id)
                 try:
                     move = engine.execute_move(
-                        path, dst, tx.tx_id, run.run_id, expected_file_id=expected_id
+                        path, dst, tx.tx_id, run.run_id, expected_file_id=expected_id,
+                        reverses_op_id=item.op_id,
                     )
                     engine.commit_transaction(tx.tx_id)
-                    if item.op_id:
-                        repo.update_operation_state(item.op_id, OpState.ROLLED_BACK)
                     engine.finish_run(run.run_id, RunStatus.COMPLETED, stats_json='{"moves": 1}')
                 except Exception as exc:
                     engine.abort_transaction(tx.tx_id)
@@ -235,14 +235,31 @@ def personal_action(
                     raise click.ClickException(t("review.file_busy"))
                 from send2trash.win.modern import send2trash
 
-                send2trash(str(path))
-                if path.exists():
-                    raise click.ClickException(t("review.recycle_failed"))
+                # The Recycle Bin has no journal of its own: record the intent first, then the result.
+                repo = JournalRepository(conn)
+                engine = TransactionEngine(repository=repo, platform_inst=platform)
+                run = engine.begin_run(job_name="review-trash", acquire_mutex=False)
+                info = path.lstat()
+                repo.add_run_items([RunItemRecord(
+                    run.run_id, 0, str(path), None, info.st_size, info.st_mtime_ns, status="recycling",
+                )])
+                try:
+                    send2trash(str(path))
+                    if path.exists():
+                        raise click.ClickException(t("review.recycle_failed"))
+                except Exception as exc:
+                    repo.set_run_item(run.run_id, 0, "failed", str(exc))
+                    engine.finish_run(run.run_id, RunStatus.ABORTED, error_msg=str(exc))
+                    raise
+                repo.set_run_item(run.run_id, 0, "recycled")
+                engine.finish_run(run.run_id, RunStatus.COMPLETED, stats_json='{"recycled": 1}')
                 reason, status = RECYCLED, "rejected"
                 message = t("review.recycled")
             records.append((item.key, item.op_id, str(path), reason, status))
             now = utc_now_iso()
             with conn.transaction():
+                if action == "return" and item.op_id:
+                    JournalRepository(conn).update_operation_state(item.op_id, OpState.ROLLED_BACK)
                 conn.executemany(
                     """INSERT INTO review_queue (item_id,op_id,src_path,tier,reason,status,created_at,resolved_at)
                        VALUES (?,?,?,'L1',?,?,?,?)

@@ -30,11 +30,13 @@ def test_history_returns_only_the_selected_operation_under_lock(monkeypatch, tmp
 
     mgr.repo.list_committed_operations_for_rollback_file.side_effect = find
     mgr.rollback.return_value = SimpleNamespace(
-        scope="file", target_value="a.txt", results=[], reverted_count=0, skipped_count=0
+        scope="file", target_value="a.txt", results=[], reverted_count=0, skipped_count=0,
+        total_operations=1,
     )
     monkeypatch.setattr(rollback, "get_platform", lambda: platform)
     monkeypatch.setattr(rollback, "open_journal", lambda _: conn)
     monkeypatch.setattr(rollback, "RollbackManager", lambda **kw: mgr)
+    monkeypatch.setattr(rollback, "CrashRecoveryEngine", Mock())
     result = CliRunner().invoke(rollback.rollback_cmd, [
         "--file", "a.txt", "--expect-op", "op1", "--data-dir", str(tmp_path),
     ])

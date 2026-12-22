@@ -1,12 +1,14 @@
 """Transactional file moves within one volume.
 
-Protocol for every move:
-    1. Refuse sources and destinations that are, or sit below, a reparse point (I11),
-       locked files and cloud placeholders (I12), and destinations that already exist (I2).
-    2. Write a PREPARED row (paths, size, mtime, NTFS file id). If the journal write fails,
+Protocol for every move, shared by sorting, review actions and rollback:
+    1. Refuse protected system locations (I4), reparse points (I11), locked files and cloud
+       placeholders (I12), filesystems without stable file ids, and existing destinations (I2).
+    2. Hold the source open so nobody can change or replace it, and check that it is still
+       the expected file.
+    3. Write a PREPARED row (paths, size, mtime, NTFS file id). If the journal write fails,
        nothing on disk is touched.
-    3. MoveFileExW without MOVEFILE_REPLACE_EXISTING (I2).
-    4. Mark the row COMMITTED. If that write fails, JournalUpdateError is raised and the
+    4. Verify and hold the destination folder, then rename the held file without replacing (I2).
+    5. Mark the row COMMITTED. If that write fails, JournalUpdateError is raised and the
        PREPARED row lets CrashRecoveryEngine finish the bookkeeping on the next start.
 
 Moves between volumes are refused: they would have to be copy + delete, which cannot be
@@ -20,6 +22,7 @@ from pathlib import Path
 from kempt.core.db.connection import JournalConnection
 from kempt.core.db.repository import JournalRepository
 from kempt.core.i18n import t
+from kempt.core.planner.policy import PolicyGuard
 from kempt.core.models.records import (
     OperationRecord,
     OpState,
@@ -36,7 +39,9 @@ from kempt.core.tx.errors import (
     JournalUpdateError,
     JournalWriteError,
     MoveOutcomeUnknownError,
+    PolicyViolationError,
     TransactionEngineError,
+    UnsupportedFilesystemError,
 )
 from kempt.core.tx.purge import PurgeManager
 from kempt.platform import Platform, get_platform
@@ -52,10 +57,15 @@ __all__ = [
     "DestinationExistsError",
     "JournalUpdateError",
     "JournalWriteError",
+    "PolicyViolationError",
     "TransactionEngine",
     "TransactionEngineError",
+    "UnsupportedFilesystemError",
     "check_no_reparse_points",
 ]
+
+# Identity across a rename is only proven where file ids are stable.
+SUPPORTED_FILESYSTEMS = frozenset({"NTFS"})
 
 
 def check_no_reparse_points(platform: Platform, *paths: Path) -> None:
@@ -66,7 +76,8 @@ def check_no_reparse_points(platform: Platform, *paths: Path) -> None:
     """
     for path in paths:
         for component in (path, *path.parents):
-            if platform.path_exists(component) and platform.is_reparse_point(component):
+            # A missing component is not a link; any other failure to read it propagates.
+            if platform.is_reparse_point(component):
                 raise ReparsePointError(
                     f"Invariant I11: Path component is reparse point: {component}", path=component
                 )
@@ -85,6 +96,7 @@ class TransactionEngine:
             JournalRepository(repository) if isinstance(repository, JournalConnection) else repository
         )
         self.purge_manager = PurgeManager(platform_inst=self.platform)
+        self.policy = PolicyGuard(platform_inst=self.platform)
         self._active_mutex: MutexLock | None = None
 
     # --- Run & Transaction Lifecycle ---
@@ -157,6 +169,9 @@ class TransactionEngine:
         run_id: str,
         *,
         expected_file_id: str | None = None,
+        expected_size: int | None = None,
+        expected_mtime_ns: int | None = None,
+        reverses_op_id: str | None = None,
     ) -> OperationRecord:
         """Moves src to dst inside one volume, journaling intent before touching the disk."""
         if isinstance(self.repository, JournalRepository) and self.repository.conn.in_transaction:
@@ -168,6 +183,10 @@ class TransactionEngine:
         src_path, dst_path = raw_src.resolve(), raw_dst.resolve()
         check_no_reparse_points(self.platform, src_path, dst_path)
 
+        allowed, reason = self.policy.check_operation(src_path, dst_path, "move")
+        if not allowed:
+            raise PolicyViolationError(reason or "Operation is not allowed")
+
         # Invariant I12: In-use and cloud placeholder exclusion
         if self.platform.is_cloud_placeholder(src_path):
             raise CloudPlaceholderError(
@@ -178,47 +197,57 @@ class TransactionEngine:
 
         if not self.platform.is_same_volume(src_path, dst_path):
             raise CrossVolumeMoveError(f"Source and destination are on different volumes: {src_path} -> {dst_path}")
+        filesystem = self.platform.get_volume_info(src_path).filesystem_name.upper()
+        if filesystem not in SUPPORTED_FILESYSTEMS:
+            raise UnsupportedFilesystemError(t("tx.filesystem_unsupported", filesystem=filesystem))
 
         # Invariant I2: never overwrite.
         if self.platform.path_exists(dst_path):
             raise DestinationExistsError(f"Invariant I2: Destination already exists: {dst_path}")
 
-        src_stat = self.platform.stat_file(src_path)
-        file_id = self._file_id(src_path)
-        if expected_file_id is not None and file_id != expected_file_id:
-            raise TransactionEngineError(t("runner.source_replaced", path=src_path))
-        op = OperationRecord(
-            tx_id=tx_id,
-            run_id=run_id,
-            src_path=str(src_path),
-            dst_path=str(dst_path),
-            file_size=src_stat.size,
-            src_mtime=src_stat.mtime,
-            src_file_id=file_id,
-            state=OpState.PREPARED.value,
-            is_cross_volume=False,
-        )
-        try:
-            self.repository.create_operation(op)
-        except Exception as exc:
-            raise JournalWriteError(f"Could not record the move of {src_path}; nothing was moved") from exc
-
-        try:
-            self.platform.make_dirs(dst_path.parent)
-            if file_id is not None and self._file_id(src_path) != file_id:
+        with self.platform.pin_move(src_path) as pin:
+            src_stat = self.platform.stat_file(src_path)
+            file_id = self._file_id(src_path)
+            if expected_file_id is not None and file_id != expected_file_id:
                 raise TransactionEngineError(t("runner.source_replaced", path=src_path))
-        except Exception as exc:
-            self.repository.update_operation_state(op.op_id, OpState.ABORTED, error_msg=str(exc))
-            raise
+            if (expected_size is not None and src_stat.size != expected_size) or (
+                expected_mtime_ns is not None and self._mtime_ns(src_path) != expected_mtime_ns
+            ):
+                raise TransactionEngineError(t("runner.changed_after_check", path=src_path))
+            op = OperationRecord(
+                tx_id=tx_id,
+                run_id=run_id,
+                src_path=str(src_path),
+                dst_path=str(dst_path),
+                file_size=src_stat.size,
+                src_mtime=src_stat.mtime,
+                src_file_id=file_id,
+                state=OpState.PREPARED.value,
+                is_cross_volume=False,
+                reverses_op_id=reverses_op_id,
+            )
+            try:
+                self.repository.create_operation(op)
+            except Exception as exc:
+                raise JournalWriteError(f"Could not record the move of {src_path}; nothing was moved") from exc
 
-        try:
-            self.platform.move_file_atomic(src_path, dst_path)
-        except Exception as exc:
-            # Keep PREPARED for reconciliation unless the original source is confirmed.
-            if not self._still_at_source(op.src_file_id, src_path, dst_path):
-                raise MoveOutcomeUnknownError(t("tx.move_unknown", path=src_path)) from exc
-            self.repository.update_operation_state(op.op_id, OpState.ABORTED, error_msg=str(exc))
-            raise
+            try:
+                self.platform.make_dirs(dst_path.parent)
+                pin.bind_destination(dst_path.parent)
+                if file_id is not None and self._file_id(src_path) != file_id:
+                    raise TransactionEngineError(t("runner.source_replaced", path=src_path))
+            except Exception as exc:
+                self.repository.update_operation_state(op.op_id, OpState.ABORTED, error_msg=str(exc))
+                raise
+
+            try:
+                self.platform.move_file_atomic(src_path, dst_path)
+            except Exception as exc:
+                # Keep PREPARED for reconciliation unless the original source is confirmed.
+                if not self._still_at_source(op.src_file_id, src_path, dst_path):
+                    raise MoveOutcomeUnknownError(t("tx.move_unknown", path=src_path)) from exc
+                self.repository.update_operation_state(op.op_id, OpState.ABORTED, error_msg=str(exc))
+                raise
 
         try:
             self.repository.update_operation_state(op.op_id, OpState.COMMITTED)
@@ -237,6 +266,10 @@ class TransactionEngine:
             return self.platform.path_exists(src) and not self.platform.path_exists(dst)
         except Exception:
             return False
+
+    def _mtime_ns(self, path: Path) -> int | None:
+        stat = self.platform.stat_file(path)
+        return stat.mtime_ns
 
     def _file_id(self, path: Path) -> str | None:
         """NTFS file id, or None where the filesystem has none (FAT32, exFAT).

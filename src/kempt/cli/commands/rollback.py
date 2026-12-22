@@ -12,10 +12,8 @@ from kempt.core.config.loader import get_default_data_dir
 from kempt.core.db.connection import open_journal
 from kempt.core.i18n import t
 from kempt.core.ml.l2_knn import L2KNNClassifier
-from kempt.core.models.records import RollbackTarget, utc_now_iso
-from kempt.core.personal import personal_file_key
-from kempt.core.personal_review import RETURNED
-from kempt.core.tx import RollbackManager
+from kempt.core.models.records import RollbackTarget
+from kempt.core.tx import CrashRecoveryEngine, RollbackManager
 from kempt.platform import get_platform
 
 
@@ -119,6 +117,7 @@ def rollback_cmd(
         raise click.ClickException(t("rollback.busy", error=exc)) from exc
     try:
         conn = open_journal(journal_path)
+        CrashRecoveryEngine(repository=conn, platform_inst=platform).recover()
         mgr = RollbackManager(repository=conn, platform_inst=platform)
         if expect_op is not None:
             if not expect_op or scope != RollbackTarget.FILE:
@@ -132,24 +131,6 @@ def rollback_cmd(
             relocate_modified=relocate_modified,
             only_op_id=expect_op,
         )
-        now = utc_now_iso()
-        for result in summary.results:
-            returned = result.status == "ROLLED_BACK" or result.file_returned
-            if not returned or not result.restored_to.is_file():
-                continue
-            key = personal_file_key(result.restored_to, result.restored_to.stat())
-            try:
-                conn.execute(
-                    """INSERT INTO review_queue
-                       (item_id,src_path,tier,reason,status,created_at,resolved_at)
-                       VALUES (?,?,'L1',?,'rejected',?,?)
-                       ON CONFLICT(item_id) DO UPDATE SET reason=excluded.reason,
-                       status=excluded.status,resolved_at=excluded.resolved_at""",
-                    (key, str(result.restored_to), RETURNED, now, now),
-                )
-            except Exception as exc:
-                # The file is already back; still print the summary.
-                click.echo(t("rollback.warning", warning=exc), err=True)
         l2_path = dt_dir / "l2_profiles.json"
         if l2_path.is_file():
             try:
@@ -176,6 +157,10 @@ def rollback_cmd(
                 conn.close()
         finally:
             mutex.release()
+
+    if not summary.total_operations:
+        click.echo(t("rollback.nothing"))
+        sys.exit(1)
 
     click.echo("\n" + t("rollback.summary", scope=summary.scope.upper(), target=summary.target_value))
     click.echo(t("rollback.reverted", count=summary.reverted_count))

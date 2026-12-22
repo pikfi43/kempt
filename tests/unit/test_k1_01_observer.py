@@ -21,12 +21,14 @@ class RunTests(TestCase):
         self.runner.tx_engine = self.tx = Mock()
         self.runner._recover = Mock()
         self.runner.policy_guard = Mock()
+        self.runner.recovery_engine = Mock()
+        self.runner.platform.path_exists.return_value = False
         self.runner.check_system_conditions = Mock(return_value=(True, None))
         self.runner.event_callback = Mock()
         self.settings = Mock()
         self.move = SimpleNamespace(
             src=Mock(), dst=Mock(), rule_id="demo", explanation="demo", file_id="",
-            src_mtime=1, file_size=1, l2_profile_id=None, review_reason=None,
+            src_mtime=1, mtime_ns=None, file_size=1, l2_profile_id=None, review_reason=None,
         )
         self.move.src.lstat.return_value = SimpleNamespace(st_mtime=1, st_size=1)
         self.move.src.parents = self.move.dst.parents = ()

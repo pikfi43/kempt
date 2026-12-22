@@ -10,6 +10,9 @@ checks and crash recovery as a normal move. Fail-closed rules:
   unless ``relocate_modified`` is set;
 * an existing file at the original place is never overwritten: the file comes back as
   ``name (restored N).ext``.
+
+Each compensating row points at the row it undoes (``reverses_op_id``), so recovery can
+finish the pair after a crash.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from kempt.core.models.records import (
     RunStatus,
     utc_now_iso,
 )
+from kempt.core.returned import remember_returned
 from kempt.core.tx.engine import TransactionEngine
 from kempt.core.tx.errors import JournalUpdateError, RollbackCollisionError, TransactionError
 from kempt.core.tx.purge import PurgeManager
@@ -96,6 +100,12 @@ class RollbackManager:
         ops = self._fetch_operations_to_rollback(scope_str, target_value)
         if only_op_id is not None:
             ops = [op for op in ops if op.op_id == only_op_id]
+
+        if not ops:
+            return RollbackSummary(
+                scope=scope_str, target_value=target_value, total_operations=0,
+                reverted_count=0, skipped_count=0, results=[],
+            )
 
         # Fail-closed: without a rollback run and transaction there is nowhere to record intent.
         run = self.engine.begin_run(
@@ -198,11 +208,15 @@ class RollbackManager:
             collision_renamed = True
 
         # Same protocol as a forward move: PREPARED row first, then the move, then COMMITTED.
-        self.engine.execute_move(dst, target, rb_tx_id, rb_run_id, expected_file_id=current_id)
-        # If this write fails after the move, the compensating row is COMMITTED and a later
-        # rollback of the original finds nothing at dst (SKIPPED_NOT_FOUND) instead of moving twice.
+        compensation = self.engine.execute_move(
+            dst, target, rb_tx_id, rb_run_id, expected_file_id=current_id, reverses_op_id=op.op_id
+        )
+        # The original row and the "returned" mark are written together. If this fails after the
+        # move, recovery applies both from the committed compensating row.
         try:
-            self.repo.update_operation_state(op.op_id, OpState.ROLLED_BACK)
+            with self.repo.conn.transaction():
+                self.repo.update_operation_state(op.op_id, OpState.ROLLED_BACK)
+                remember_returned(self.repo.conn, self.platform, compensation)
         except Exception as exc:
             return self._result(
                 op, target, "FAILED", collision_renamed=collision_renamed, file_returned=True,

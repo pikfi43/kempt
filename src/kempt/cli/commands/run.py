@@ -29,7 +29,11 @@ def format_event_text(event: RunEvent) -> str | None:
             return t("run.tx_failed", src=data.get("src", ""), error=data.get("error", ""))
         return None
     if kind == "dry_run_summary":
+        if data.get("plan_id") and data.get("moves"):
+            return t("run.plan_hint", plan_id=data["plan_id"])
         return None
+    if kind == "plan_rejected":
+        return f"{t('run.label_skipped')}: {data.get('message', '')}"
     if kind == "run_finished":
         return t(
             "run.finished",
@@ -75,6 +79,13 @@ def format_event_text(event: RunEvent) -> str | None:
 )
 @click.option("--scheduled", is_flag=True, help="Honor the schedule. Explicit dry-run can only narrow it to a preview.")
 @click.option("--cancel-token", type=click.UUID, default=None, hidden=True)
+@click.option(
+    "--plan",
+    "plan_id",
+    type=click.UUID,
+    default=None,
+    help="Move exactly the files listed by this preview (its plan id).",
+)
 # Accepted only so that scheduled tasks created by older versions keep working.
 @click.option("--job", "job_name", type=click.Choice([PERSONAL_JOB]), default=None, hidden=True)
 def run_cmd(
@@ -84,6 +95,7 @@ def run_cmd(
     data_dir: Path | None,
     scheduled: bool,
     cancel_token: UUID | None,
+    plan_id: UUID | None,
     job_name: str | None,
 ) -> None:
     """Sort files in the configured folders according to personal.toml."""
@@ -101,6 +113,9 @@ def run_cmd(
 
     use_configured_language(personal.language)
 
+    if plan_id is not None and (scheduled or mode != "auto"):
+        click.echo(t("run.plan_needs_auto"), err=True)
+        sys.exit(ExitCode.ERROR)
     if scheduled:
         if not personal.enabled:
             sys.exit(0)
@@ -120,11 +135,15 @@ def run_cmd(
         elif (line := format_event_text(event)) is not None:
             click.echo(line)
 
+    if mode == "auto" and plan_id is None and not scheduled and events == "text":
+        click.echo(t("run.without_preview"), err=True)
+
     runner = KemptRunner(data_dir=dt_dir, event_callback=_on_event)
     exit_code = runner.execute(
         personal,
         mode=mode,
         cancel_token=cancel_token.hex if cancel_token is not None else None,
+        plan_id=plan_id.hex if plan_id is not None else None,
     )
 
     if scheduled and finished_stats:

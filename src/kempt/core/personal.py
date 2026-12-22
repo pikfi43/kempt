@@ -8,6 +8,7 @@ import stat
 import time
 import tomllib
 from hashlib import sha256
+from collections.abc import Callable
 from itertools import chain
 from os import stat_result
 from pathlib import Path
@@ -327,6 +328,12 @@ def check_inbox(path: Path, guard: PolicyGuard) -> None:
         raise ValueError(t("check.system", path=path))
 
 
+def plan_fingerprint(settings: PersonalSettings) -> str:
+    """Changes when any rule that decides what moves where changes."""
+    rules = settings.model_dump_json(include={"inboxes", "min_age_minutes", "max_gb"})
+    return sha256(rules.encode()).hexdigest()
+
+
 def personal_file_key(path: Path, info: stat_result) -> str:
     identity = (
         f"{str(path).casefold()}\n{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
@@ -342,6 +349,8 @@ def build_personal_plan(
     pause_file: Path,
     returned_keys: set[str] | None = None,
     l2_classifier: L2KNNClassifier | None = None,
+    stop_requested: Callable[[], bool] | None = None,
+    progress: Callable[[int], None] | None = None,
 ) -> tuple[ExecutionPlan, int, int]:
     """Plan loose files and documents in explicitly configured document folders."""
     scanner = FileScanner(platform=platform, min_age_seconds=settings.min_age_minutes * 60)
@@ -374,9 +383,11 @@ def build_personal_plan(
             scanner.scan_path(root, recursive=False), key=lambda item: item.name.casefold()
         )
         for meta in chain(loose, nested):
-            if pause_file.exists():
+            if pause_file.exists() or (stop_requested is not None and stop_requested()):
                 return plan, scanned, deferred
             scanned += 1
+            if progress is not None and scanned % 25 == 0:
+                progress(scanned)
             name = meta.name.casefold()
             l2_profile_id: str | None = None
             l2_routed = False
@@ -597,6 +608,7 @@ def build_personal_plan(
                     review_reason=review_reason,
                     explanation=explanation,
                     l2_profile_id=l2_profile_id,
+                    mtime_ns=info.st_mtime_ns,
                 )
             )
             plan.total_bytes += meta.size_bytes

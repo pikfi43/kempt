@@ -352,5 +352,17 @@
   "ui.toast_startup_on": "Kempt will open at Windows sign-in.",
   "ui.unit_b": "B",
   "ui.unit_kb": "KB",
-  "ui.unit_mb": "MB"
+  "ui.unit_mb": "MB",
+  "runner.plan_missing": "The preview plan was not found. Run the preview again; no files were moved.",
+  "runner.plan_used": "This plan has already been applied. Run the preview again; no files were moved.",
+  "runner.plan_superseded": "There is a newer preview. Confirm that one; no files were moved.",
+  "runner.plan_changed": "Rules or sources changed after the preview. Run it again; no files were moved.",
+  "runner.destination_taken": "The name in the destination folder is taken, the file was left in place: {path}",
+  "runner.source_gone": "The file is no longer there: {path}",
+  "runner.returned_since": "The file was returned after the preview and was left in place: {path}",
+  "tx.filesystem_unsupported": "Moving is supported on NTFS drives only, this one is {filesystem}.",
+  "rollback.nothing": "Nothing to return: there are no moves with this identifier, or they are already returned.",
+  "run.plan_hint": "To move exactly this list: kempt run --plan {plan_id}",
+  "run.plan_needs_auto": "--plan works for a manual cleanup only, without --scheduled or --mode dry-run.",
+  "run.without_preview": "Running without a preview. Use --mode dry-run to see the list first."
 }
