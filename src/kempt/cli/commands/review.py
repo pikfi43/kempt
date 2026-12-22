@@ -22,8 +22,9 @@ from kempt.core.personal import (
     load_personal,
     personal_file_key,
 )
-from kempt.core.personal_review import CONFIRMED, RECYCLED, RETURNED, pending_review
+from kempt.core.personal_review import CONFIRMED, RECYCLED, pending_review
 from kempt.core.planner.policy import PolicyGuard
+from kempt.core.returned import RETURNED
 from kempt.core.tx import CrashRecoveryEngine, TransactionEngine
 from kempt.core.utils.naming import sanitize_filename_component
 from kempt.platform import get_platform

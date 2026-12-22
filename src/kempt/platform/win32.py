@@ -309,7 +309,7 @@ def _open_handle(path: Path, access: int, share: int, flags: int, what: str) -> 
     )
     if handle == INVALID_HANDLE_VALUE:
         raise _map_win32_error(ctypes.get_last_error(), path=path, message_prefix=what)
-    return handle
+    return int(handle)
 
 
 def _handle_info(handle: int, path: Path) -> BY_HANDLE_FILE_INFORMATION:
@@ -334,7 +334,7 @@ def _require_exact_path(handle: int, path: Path) -> None:
         actual = "\\\\" + actual[8:]
     elif actual.startswith("\\\\?\\"):
         actual = actual[4:]
-    if os.path.normcase(actual) != os.path.normcase(os.path.abspath(path)):
+    if os.path.normcase(actual) != os.path.normcase(os.path.abspath(path)):  # noqa: PTH100 - must not resolve links
         raise ReparsePointError(
             f"Invariant I11: '{path}' leads to another location: {actual}", path=path
         )

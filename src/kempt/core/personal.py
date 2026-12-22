@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import fnmatch
-import os
 import re
 import stat
 import time
 import tomllib
-from hashlib import sha256
 from collections.abc import Callable
+from hashlib import sha256
 from itertools import chain
 from os import stat_result
 from pathlib import Path
@@ -384,7 +383,7 @@ def build_personal_plan(
     def names_in(folder: Path) -> set[str]:
         if folder not in taken_names:
             try:
-                taken_names[folder] = {name.casefold() for name in os.listdir(folder)}
+                taken_names[folder] = {entry.name.casefold() for entry in folder.iterdir()}
             except FileNotFoundError:
                 taken_names[folder] = set()
         return taken_names[folder]
@@ -444,7 +443,7 @@ def build_personal_plan(
             ):
                 plan.skipped_count += 1
                 continue
-            category = next(
+            category: Category = next(
                 (
                     category
                     for category, extensions in EXTENSIONS.items()

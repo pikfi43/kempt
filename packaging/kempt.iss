@@ -45,8 +45,34 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-Filename: "schtasks.exe"; Parameters: "/Delete /TN ""\Kempt\personal-sort"" /F"; Flags: runhidden; RunOnceId: "RemoveKemptTask"
+[Code]
+// The scheduled task and the sign-in shortcut may belong to another copy of Kempt
+// (portable or custom profile): remove them only when they start this installation.
+procedure RemoveOwnedIntegrations;
+var
+  ResultCode: Integer;
+  Home, XmlFile, LinkFile: String;
+  Xml: AnsiString;
+  Shell, Link: Variant;
+begin
+  Home := Lowercase(ExpandConstant('{app}\'));
+  XmlFile := ExpandConstant('{tmp}\kempt-task.xml');
+  if Exec(ExpandConstant('{cmd}'), '/C schtasks /Query /TN "\Kempt\personal-sort" /XML > "' + XmlFile + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    if LoadStringFromFile(XmlFile, Xml) and (Pos(Home, Lowercase(String(Xml))) > 0) then
+      Exec('schtasks.exe', '/Delete /TN "\Kempt\personal-sort" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  LinkFile := ExpandConstant('{userstartup}\Kempt.lnk');
+  if FileExists(LinkFile) then
+  begin
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(LinkFile);
+    if Pos(Home, Lowercase(String(Link.TargetPath))) = 1 then
+      DeleteFile(LinkFile);
+  end;
+end;
 
-[UninstallDelete]
-Type: files; Name: "{userstartup}\Kempt.lnk"
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RemoveOwnedIntegrations;
+end;

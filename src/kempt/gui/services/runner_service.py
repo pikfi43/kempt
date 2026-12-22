@@ -126,7 +126,7 @@ class RunnerService(QObject):
         }
 
     def _on_stdout(self, flush: bool = False) -> None:
-        data = self._stdout + bytes(self.process.readAllStandardOutput())
+        data = self._stdout + bytes(self.process.readAllStandardOutput())  # type: ignore[call-overload]
         lines = data.split(b"\n")
         self._stdout = b"" if flush else lines.pop()
         for raw in lines:
@@ -144,7 +144,7 @@ class RunnerService(QObject):
 
     def _on_stderr(self) -> None:
         raw = self.process.readAllStandardError()
-        msg = str(raw, "utf-8", errors="replace").strip()
+        msg = bytes(raw).decode("utf-8", errors="replace").strip()  # type: ignore[call-overload]
         if msg:
             self.errorOccurred.emit(msg)
             self.eventReceived.emit({"type": "log", "message": msg})

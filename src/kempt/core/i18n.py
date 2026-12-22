@@ -33,7 +33,7 @@ def _load(language: str) -> dict[str, str]:
 
 def normalize(language: str | None) -> Language:
     value = (language or "").strip().lower()[:2]
-    return value if value in LANGUAGES else DEFAULT_LANGUAGE  # type: ignore[return-value]
+    return value if value in LANGUAGES else DEFAULT_LANGUAGE
 
 
 def set_language(language: str | None, *, explicit: bool = True) -> Language:
@@ -63,7 +63,7 @@ def system_language() -> Language:
     try:
         import ctypes
 
-        lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()  # type: ignore[attr-defined]
+        lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
     except (AttributeError, OSError):
         return DEFAULT_LANGUAGE
     return "ru" if lang_id & 0x3FF == 0x19 else DEFAULT_LANGUAGE  # LANG_RUSSIAN

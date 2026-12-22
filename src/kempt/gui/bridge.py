@@ -67,11 +67,11 @@ class KemptBridge(QObject):
         except Exception:
             pass  # an unreadable personal.toml is reported by personal_get
 
-        def _handle_runner_evt(evt: dict) -> None:
+        def _handle_runner_evt(evt: dict[str, Any]) -> None:
             raw = json.dumps(evt, ensure_ascii=False)
             self.runner_event.emit(raw)
 
-        def _handle_runner_finished(res: dict) -> None:
+        def _handle_runner_finished(res: dict[str, Any]) -> None:
             code = res.get("exit_code", 0) if isinstance(res, dict) else int(res)
             self.runner_finished.emit(code)
 

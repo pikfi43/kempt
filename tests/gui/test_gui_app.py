@@ -11,6 +11,7 @@ import pytest
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import QUrl
+from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
@@ -105,9 +106,10 @@ def test_local_files_are_limited_to_the_packaged_frontend(qapp):
 
 def test_page_cannot_navigate_away(qapp):
     page = FrontendPage()
-    assert page.acceptNavigationRequest(QUrl.fromLocalFile(str(FRONTEND / "index.html")), None, True)
+    kind = QWebEnginePage.NavigationType.NavigationTypeTyped
+    assert page.acceptNavigationRequest(QUrl.fromLocalFile(str(FRONTEND / "index.html")), kind, True)
     for url in ("https://example.com/", "file:///C:/Windows/win.ini", "data:text/html,x"):
-        assert not page.acceptNavigationRequest(QUrl(url), None, True), url
+        assert not page.acceptNavigationRequest(QUrl(url), kind, True), url
 
 
 def test_tray_setting_controls_the_icon_and_page_unloading(qapp, tmp_path):

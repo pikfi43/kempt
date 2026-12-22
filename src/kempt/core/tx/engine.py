@@ -22,7 +22,6 @@ from pathlib import Path
 from kempt.core.db.connection import JournalConnection
 from kempt.core.db.repository import JournalRepository
 from kempt.core.i18n import t
-from kempt.core.planner.policy import PolicyGuard
 from kempt.core.models.records import (
     OperationRecord,
     OpState,
@@ -33,6 +32,7 @@ from kempt.core.models.records import (
     TxStatus,
     utc_now_iso,
 )
+from kempt.core.planner.policy import PolicyGuard
 from kempt.core.tx.errors import (
     CrossVolumeMoveError,
     DestinationExistsError,

@@ -9,12 +9,13 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from kempt.core.db.schema import backup_database
 from kempt.core.db.connection import open_journal
+from kempt.core.db.schema import backup_database
 
 PAGE_SIZE = 30
 RUN_FILE_LIMIT = 1000
 PROBLEM_STATES = "('blocked', 'failed', 'conflict')"
+# Every fragment below is a constant of this module; user input is only ever a parameter.
 KINDS = {
     "all": "1 = 1",
     "moves": "r.mode IN ('auto', 'manual') AND r.job_name = 'personal-sort'",
@@ -22,7 +23,7 @@ KINDS = {
     "returns": "(r.job_name LIKE 'rollback_%' OR r.job_name IN ('review-return', 'review-move', 'review-trash'))",
     "problems": (
         "(r.status IN ('aborted', 'recovered') OR r.outcome IN ('partial', 'conflict', 'interrupted')"
-        f" OR EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.run_id AND i.status IN {PROBLEM_STATES}))"
+        f" OR EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.run_id AND i.status IN {PROBLEM_STATES}))"  # nosec B608
     ),
 }
 
@@ -69,7 +70,7 @@ def history_page(data_dir: Path, query: dict[str, Any] | None = None) -> dict[st
             )
             item_clause = clause.replace("o.src_path", "i.src_path").replace("o.dst_path", "i.dst_path")
             where.append(
-                f"(EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.run_id AND ({clause}))"
+                f"(EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.run_id AND ({clause}))"  # nosec B608
                 f" OR EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.run_id AND ({item_clause})))"
             )
             patterns = [_like(variant) for variant in variants for _ in range(2)]

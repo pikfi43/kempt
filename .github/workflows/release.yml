@@ -5,29 +5,38 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Everything that runs third-party code works without any write permission.
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-          cache: "pip"
 
       - name: Check that the tag matches the package version
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           # pyproject.toml is the single version source; the build script derives the
           # installer and exe version resources from it. __version__ is checked by tests.
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Unexpected tag name" }
           $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            throw "Tag ${{ github.ref_name }} and pyproject version $version must match"
-          }
+          if ("v$version" -ne $env:TAG) { throw "Tag and pyproject version $version must match" }
+          # The changelog section of this version becomes the release notes.
+          $text = Get-Content -Raw -Encoding utf8 CHANGELOG.md
+          $section = [regex]::Match($text, "(?ms)^## $([regex]::Escape($version))\b[^\n]*\n(.*?)(?=^## |\z)")
+          if (-not $section.Success) { throw "CHANGELOG.md has no section for $version" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -Encoding utf8 -Path dist/release-notes.md -Value $section.Groups[1].Value.Trim()
 
       - name: Install Kempt and PyInstaller (pinned)
         run: pip install -c packaging/constraints.txt -e ".[gui,dev]" pyinstaller
@@ -53,7 +62,7 @@ jobs:
           # Exit code 30 was the expected result above; do not let it fail the step.
           exit 0
 
-      - name: Verify a fresh journal, move and rollback from the ZIP
+      - name: Verify a fresh journal, preview, move, PDF reading and rollback from the ZIP
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
@@ -61,10 +70,47 @@ jobs:
           python packaging/smoke_worker.py (Join-Path $out "Kempt/worker/KemptCLI/KemptCLI.exe")
           if ($LASTEXITCODE -ne 0) { throw "Packaged round trip failed" }
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Audit and list the bundled dependencies (SBOM)
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit --no-deps -r packaging/constraints.txt --format cyclonedx-json --output dist/Kempt-sbom.cdx.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: |
+          name: release
+          if-no-files-found: error
+          path: |
             dist/Kempt-win64.zip
             dist/Kempt-win64.zip.sha256
-          generate_release_notes: true
+            dist/Kempt-sbom.cdx.json
+            dist/release-notes.md
+
+  publish:
+    needs: build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Verify the archive hash
+        working-directory: dist
+        run: sed -e 's/^\xEF\xBB\xBF//' -e 's/\r$//' Kempt-win64.zip.sha256 | sha256sum --check
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/Kempt-win64.zip
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: >
+          gh release create "$TAG" --verify-tag --title "Kempt $TAG" --notes-file dist/release-notes.md
+          dist/Kempt-win64.zip dist/Kempt-win64.zip.sha256 dist/Kempt-sbom.cdx.json

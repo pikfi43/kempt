@@ -38,9 +38,9 @@ from kempt.core.personal import (
     personal_file_key,
     plan_fingerprint,
 )
-from kempt.core.personal_review import RETURNED
 from kempt.core.planner import PolicyGuard
 from kempt.core.planner.planner import ExecutionPlan, PlannedMove
+from kempt.core.returned import RETURNED
 from kempt.core.tx import CrashRecoveryEngine, JournalUpdateError, TransactionEngine
 from kempt.platform import get_platform
 from kempt.platform.base import Platform

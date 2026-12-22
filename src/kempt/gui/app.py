@@ -19,6 +19,7 @@ from PySide6.QtWebEngineCore import (
     QWebEnginePage,
     QWebEngineProfile,
     QWebEngineSettings,
+    QWebEngineUrlRequestInfo,
     QWebEngineUrlRequestInterceptor,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -35,7 +36,6 @@ from kempt.core.config.loader import get_default_config_dir, get_default_data_di
 from kempt.core.i18n import t
 from kempt.gui.bridge import KemptBridge
 
-
 FRONTEND = Path(__file__).resolve().parent / "frontend"
 
 
@@ -49,21 +49,23 @@ class OfflineRequestInterceptor(QWebEngineUrlRequestInterceptor):
         super().__init__(parent)
         self.root = root.resolve() if root else None
 
-    def interceptRequest(self, info) -> None:
+    def interceptRequest(self, info: QWebEngineUrlRequestInfo) -> None:
         url = info.requestUrl()
         scheme = url.scheme().lower()
-        if scheme not in ("file", "qrc", "data", "blob"):
+        if scheme not in ("file", "qrc", "data", "blob") or (scheme == "file" and self.root is not None and (
+            url.host() or not Path(url.toLocalFile()).resolve().is_relative_to(self.root)
+        )):
             info.block(True)
-        elif scheme == "file" and self.root is not None:
-            if url.host() or not Path(url.toLocalFile()).resolve().is_relative_to(self.root):
-                info.block(True)
 
 
 class FrontendPage(QWebEnginePage):
     """A page that cannot leave the packaged interface."""
 
-    def acceptNavigationRequest(self, url: QUrl, _kind, _is_main_frame: bool) -> bool:
-        return url.isLocalFile() and Path(url.toLocalFile()).resolve() == FRONTEND / "index.html"
+    def acceptNavigationRequest(
+        self, url: QUrl | str, type: QWebEnginePage.NavigationType, isMainFrame: bool,
+    ) -> bool:
+        target = QUrl(url)
+        return target.isLocalFile() and Path(target.toLocalFile()).resolve() == FRONTEND / "index.html"
 
 
 class MainWindow(QMainWindow):
@@ -139,7 +141,6 @@ class MainWindow(QMainWindow):
         if self.view is None:
             return
         view, self.view = self.view, None
-        view.page().setWebChannel(None)
         self.takeCentralWidget()
         view.deleteLater()
 
@@ -225,7 +226,7 @@ class MainWindow(QMainWindow):
         if rebuild:
             self.bridge.pending_action = button
         self._restore_from_tray()
-        if rebuild:
+        if rebuild or self.view is None:
             return
         self.view.page().runJavaScript(
             "if (!document.querySelector('dialog[open]')) { "

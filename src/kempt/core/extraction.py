@@ -102,7 +102,8 @@ class DocumentReader:
             raise
         if not answer.get("ok"):
             raise ExtractionFailed(str(answer.get("error") or "unreadable"))
-        return answer.get("title"), str(answer.get("text") or "")
+        title = answer.get("title")
+        return (None if title is None else str(title)), str(answer.get("text") or "")
 
     def _start(self) -> subprocess.Popen[str]:
         command = self.command

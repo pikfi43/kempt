@@ -11,7 +11,11 @@ from typing import Any
 
 from PySide6.QtCore import QStandardPaths
 
-from kempt.core.document_sort import DOCUMENT_FOLDER_ALIASES, default_document_folders
+from kempt.core.document_sort import (
+    DOCUMENT_FOLDER_ALIASES,
+    DocumentTopic,
+    default_document_folders,
+)
 from kempt.core.i18n import system_language, t, use_configured_language
 from kempt.core.ml.l2_knn import L2KNNClassifier, wilson_lower_bound
 from kempt.core.personal import (
@@ -51,9 +55,9 @@ DEFAULT_ROUTES = {
 }
 
 
-def existing_document_folders(root: Path, documents: str) -> dict[str, str]:
+def existing_document_folders(root: Path, documents: str) -> dict[DocumentTopic, str]:
     """Default topic folders, reusing folders that already exist under Documents in any language."""
-    folders: dict[str, str] = dict(default_document_folders())
+    folders: dict[DocumentTopic, str] = dict(default_document_folders())
     nested: dict[str, str] = {}
     with suppress(OSError):
         nested = {

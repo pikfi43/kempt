@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kempt"
-version = "0.2.2"
+version = "0.3.0"
 description = "Kempt (Keep Everything Managed, Planned & Tidy): local-first file organizer for Windows with transactional rollback and topic classification"
 readme = "README.md"
 requires-python = ">=3.11, <3.14"
@@ -164,10 +164,10 @@ strict = true
 [[tool.mypy.overrides]]
 module = [
     "win32com.*",
-    "pywintypes",
     "winotify",
     "pypdf",
     "send2trash",
+    "send2trash.*",
     "defusedxml.*",
 ]
 ignore_missing_imports = true

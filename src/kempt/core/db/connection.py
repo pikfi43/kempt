@@ -135,8 +135,8 @@ class JournalConnection:
         self, sql: str, parameters: Sequence[Any] | dict[str, Any] = ()
     ) -> sqlite3.Row | None:
         """Executes a query and returns a single row."""
-        cur = self.execute(sql, parameters)
-        return cur.fetchone()
+        row: sqlite3.Row | None = self.execute(sql, parameters).fetchone()
+        return row
 
     def fetchall(
         self, sql: str, parameters: Sequence[Any] | dict[str, Any] = ()

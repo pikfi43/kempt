@@ -135,7 +135,7 @@ class FileScanner:
             # Gracefully ignore locked/inaccessible directories
             return
 
-    def _inspect_s0(self, entry: os.DirEntry) -> FileMetadata | None:
+    def _inspect_s0(self, entry: os.DirEntry[str]) -> FileMetadata | None:
         """Extracts S0 attributes directly from DirEntry without opening the file."""
         file_path = Path(entry.path)
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    import blake3  # type: ignore[import-not-found,import-untyped]
+    import blake3
     _HAS_BLAKE3 = True
 except ImportError:
     _HAS_BLAKE3 = False

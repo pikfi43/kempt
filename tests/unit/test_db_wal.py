@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from kempt.core.db import (
+    CURRENT_SCHEMA_VERSION,
     JournalRepository,
     ReadOnlyViolationError,
-    CURRENT_SCHEMA_VERSION,
     get_current_user_version,
     open_journal,
 )
