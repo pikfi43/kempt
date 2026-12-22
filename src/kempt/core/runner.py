@@ -19,6 +19,7 @@ from typing import Any
 
 from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
+from kempt.core.extraction import DocumentReader
 from kempt.core.i18n import t
 from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.models.records import (
@@ -244,17 +245,21 @@ class KemptRunner:
                 plan = self._claim_plan(plan_id, settings, run_id)
                 scanned, deferred = len(plan.planned_moves), 0
             else:
-                plan, scanned, deferred = build_personal_plan(
-                    settings,
-                    self.platform,
-                    self.policy_guard,
-                    run_id,
-                    pause_file,
-                    returned,
-                    l2_classifier=l2 if l2.projects else None,
-                    stop_requested=stop_requested,
-                    progress=lambda count: self.emit_event("progress", phase="scanning", done=count),
-                )
+                with DocumentReader(stop_requested=stop_requested) as reader:
+                    plan, scanned, deferred = build_personal_plan(
+                        settings,
+                        self.platform,
+                        self.policy_guard,
+                        run_id,
+                        pause_file,
+                        returned,
+                        l2_classifier=l2 if l2.projects else None,
+                        stop_requested=stop_requested,
+                        progress=lambda count: self.emit_event("progress", phase="scanning", done=count),
+                        read_document=reader,
+                    )
+                for unread in reader.failures:
+                    self.emit_event("warning", message=t("runner.document_unread", path=unread))
             if stop_requested():
                 return stopped_early()
             for block in dict.fromkeys(plan.policy_blocks):

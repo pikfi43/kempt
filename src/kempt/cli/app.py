@@ -14,6 +14,7 @@ from kempt.cli.commands.review import review_group
 from kempt.cli.commands.rollback import rollback_cmd
 from kempt.cli.commands.run import run_cmd
 from kempt.core.config.loader import get_default_config_dir
+from kempt.core.extraction import HELPER_COMMAND, serve
 from kempt.core.i18n import LANGUAGES, set_language, use_configured_language
 from kempt.core.personal import load_personal
 
@@ -52,6 +53,15 @@ cli.add_command(harden_cmd)
 cli.add_command(run_cmd)
 cli.add_command(review_group)
 cli.add_command(rollback_cmd)
+
+
+@click.command(name=HELPER_COMMAND, hidden=True)
+def extract_helper_cmd() -> None:
+    """Internal: reads document text for the sorting worker."""
+    serve(sys.stdin, sys.stdout)
+
+
+cli.add_command(extract_helper_cmd)
 
 
 def main() -> int:

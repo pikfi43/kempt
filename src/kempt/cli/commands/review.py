@@ -11,7 +11,7 @@ import click
 from kempt.core.config.loader import get_default_config_dir, get_default_data_dir
 from kempt.core.db.connection import open_journal
 from kempt.core.db.repository import JournalRepository
-from kempt.core.document_sort import extract_document_text
+from kempt.core.extraction import DocumentReader
 from kempt.core.i18n import t
 from kempt.core.ml.l2_knn import L2KNNClassifier, scoped_profile_id
 from kempt.core.models.records import OpState, RunItemRecord, RunStatus, utc_now_iso
@@ -213,7 +213,8 @@ def personal_action(
                             source_root=str(source_root.resolve()),
                             label=rel_label,
                         )
-                    title, body = extract_document_text(dst, dst.stat().st_size)
+                    with DocumentReader() as reader:
+                        title, body = reader(dst, dst.stat().st_size)
                     zone = platform.read_zone_identifier(dst)
                     domain = extract_domain_from_url(zone.host_url or zone.referrer_url) if zone else ""
                     l2.add_training_sample(

@@ -14,7 +14,7 @@ def test_duplicate_review_is_not_feedback_about_topic(tmp_path, monkeypatch):
     scanner = Mock()
     scanner.scan_path.return_value = [FileMetadata(source, source.name, ".xyz", 3, 1, 1)]
     monkeypatch.setattr(personal, "FileScanner", lambda **kwargs: scanner)
-    monkeypatch.setattr(personal, "hash_file_blake3", lambda p: p.read_bytes())
+    monkeypatch.setattr(personal, "hash_file_blake3", lambda p, **_: p.read_bytes())
     inbox = personal.Inbox(name="in", path=str(tmp_path), routes={"review": "Review"})
     settings = personal.PersonalSettings(inboxes=[inbox], min_age_minutes=0)
     guard, platform = Mock(), Mock()

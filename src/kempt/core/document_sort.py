@@ -113,7 +113,11 @@ def extract_document_text(path: Path, size: int) -> tuple[str | None, str]:
 
 def topic_from_document(path: Path, size: int) -> DocumentTopic | None:
     """Determine document topic from title, headings, or weighted body text signals."""
-    title, preview = extract_document_text(path, size)
+    return topic_from_text(*extract_document_text(path, size))
+
+
+def topic_from_text(title: str | None, preview: str) -> DocumentTopic | None:
+    """Same as topic_from_document for text that has already been extracted."""
     if title and (topic := _match_topic(title)):
         return topic
     if not preview:

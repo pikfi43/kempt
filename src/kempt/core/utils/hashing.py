@@ -7,6 +7,7 @@ Fallback algorithm: SHA-256 (via hashlib) if blake3 is not installed.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,15 @@ def get_hasher() -> Any:
     return hashlib.sha256()
 
 
-def hash_file_blake3(path: Path | str, chunk_size: int = DEFAULT_HASH_CHUNK_SIZE) -> str:
+class Stopped(Exception):
+    """The user asked to stop while a long read was in progress."""
+
+
+def hash_file_blake3(
+    path: Path | str,
+    chunk_size: int = DEFAULT_HASH_CHUNK_SIZE,
+    stop_requested: Callable[[], bool] | None = None,
+) -> str:
     """Computes streaming BLAKE3 (or SHA-256 fallback) hex digest of a file.
 
     Args:
@@ -46,6 +55,8 @@ def hash_file_blake3(path: Path | str, chunk_size: int = DEFAULT_HASH_CHUNK_SIZE
     hasher = get_hasher()
     with p.open("rb") as f:
         while chunk := f.read(chunk_size):
+            if stop_requested is not None and stop_requested():
+                raise Stopped
             hasher.update(chunk)
     return str(hasher.hexdigest())
 

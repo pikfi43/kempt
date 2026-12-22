@@ -364,5 +364,6 @@
   "rollback.nothing": "Nothing to return: there are no moves with this identifier, or they are already returned.",
   "run.plan_hint": "To move exactly this list: kempt run --plan {plan_id}",
   "run.plan_needs_auto": "--plan works for a manual cleanup only, without --scheduled or --mode dry-run.",
-  "run.without_preview": "Running without a preview. Use --mode dry-run to see the list first."
+  "run.without_preview": "Running without a preview. Use --mode dry-run to see the list first.",
+  "runner.document_unread": "The document could not be read within its limits and was sorted by name only: {path}"
 }

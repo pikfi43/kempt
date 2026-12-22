@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import stat
 import time
@@ -21,15 +22,15 @@ from kempt.core.document_sort import (
     DocumentTopic,
     extract_document_text,
     matching_topics,
-    topic_from_document,
     topic_from_name,
+    topic_from_text,
 )
 from kempt.core.i18n import DEFAULT_LANGUAGE, Language, t
 from kempt.core.ml.l2_knn import L2KNNClassifier
 from kempt.core.planner.planner import ExecutionPlan, PlannedMove
 from kempt.core.planner.policy import APPDATA_COMPONENT, PolicyGuard
 from kempt.core.scan import FileScanner
-from kempt.core.utils.hashing import hash_file_blake3
+from kempt.core.utils.hashing import Stopped, hash_file_blake3
 from kempt.core.utils.naming import sanitize_filename_component
 from kempt.platform.base import Platform
 
@@ -351,11 +352,37 @@ def build_personal_plan(
     l2_classifier: L2KNNClassifier | None = None,
     stop_requested: Callable[[], bool] | None = None,
     progress: Callable[[int], None] | None = None,
+    read_document: Callable[[Path, int], tuple[str | None, str]] | None = None,
 ) -> tuple[ExecutionPlan, int, int]:
     """Plan loose files and documents in explicitly configured document folders."""
-    scanner = FileScanner(platform=platform, min_age_seconds=settings.min_age_minutes * 60)
+    def stopping() -> bool:
+        return pause_file.exists() or (stop_requested is not None and stop_requested())
+
+    read_text = read_document or extract_document_text
+    scanner = FileScanner(
+        platform=platform,
+        min_age_seconds=settings.min_age_minutes * 60,
+        with_file_ids=False,  # only planned files need one
+        stop_requested=stopping,
+    )
     plan = ExecutionPlan(run_id)
-    reserved: set[Path] = set()
+    # Valid for this pass only: the engine re-checks every path when it moves.
+    checked_folders: dict[Path, bool] = {}
+    folder_problems: dict[Path, bool] = {}
+    taken_names: dict[Path, set[str]] = {}
+
+    def unusable_folder(folder: Path) -> bool:
+        if folder not in folder_problems:
+            folder_problems[folder] = is_link(folder) or (folder.exists() and not folder.is_dir())
+        return folder_problems[folder]
+
+    def names_in(folder: Path) -> set[str]:
+        if folder not in taken_names:
+            try:
+                taken_names[folder] = {name.casefold() for name in os.listdir(folder)}
+            except FileNotFoundError:
+                taken_names[folder] = set()
+        return taken_names[folder]
     scanned = deferred = 0
     earliest = time.time() - settings.min_age_minutes * 60
     max_bytes = int(settings.max_gb * 1024 * 1024 * 1024)
@@ -383,7 +410,7 @@ def build_personal_plan(
             scanner.scan_path(root, recursive=False), key=lambda item: item.name.casefold()
         )
         for meta in chain(loose, nested):
-            if pause_file.exists() or (stop_requested is not None and stop_requested()):
+            if stopping():
                 return plan, scanned, deferred
             scanned += 1
             if progress is not None and scanned % 25 == 0:
@@ -428,19 +455,29 @@ def build_personal_plan(
                 continue
             target = root / folder
             in_documents = meta.path.parent == documents
+            if len(plan.planned_moves) >= MAX_MOVES:
+                # The run is full: count the rest without reading or classifying it.
+                if not (in_documents and category != "documents"):
+                    deferred += 1
+                else:
+                    plan.skipped_count += 1
+                continue
             review_reason = t("plan.unknown_type") if category == "review" else None
             explanation = t("plan.by_extension")
             topic_unknown = False
             source_domain = ""
-            try:
-                zone = platform.read_zone_identifier(meta.path)
-                if zone:
-                    source_domain = extract_domain_from_url(zone.host_url or zone.referrer_url)
-            except Exception:
-                source_domain = ""
+            if l2_classifier is not None or (
+                category == "documents" and any(project.domains for project in inbox.projects)
+            ):
+                try:
+                    if zone := platform.read_zone_identifier(meta.path):
+                        source_domain = extract_domain_from_url(zone.host_url or zone.referrer_url)
+                except Exception:
+                    source_domain = ""
             doc_text = ""
+            extracted: tuple[str | None, str] | None = None
             try:
-                if is_link(target) or (target.exists() and not target.is_dir()):
+                if unusable_folder(target):
                     raise ValueError(t("plan.target_unavailable", path=target))
                 if category == "documents" and any(inbox.document_folders.values()):
                     topic = topic_from_name(meta.path)
@@ -463,7 +500,8 @@ def build_personal_plan(
                         )
                     ]
                     if not projects and not platform.is_file_locked(meta.path):
-                        title, body = extract_document_text(meta.path, meta.size_bytes)
+                        extracted = read_text(meta.path, meta.size_bytes)
+                        title, body = extracted
                         doc_text = f"{title or ''} {body}".strip()
                         if doc_text and inbox.projects:
                             doc_lower = doc_text.casefold()
@@ -484,10 +522,7 @@ def build_personal_plan(
                         project_folder := inbox.document_folders.get("projects")
                     ):
                         target = target / project_folder / projects[0].name
-                        if any(
-                            is_link(path) or (path.exists() and not path.is_dir())
-                            for path in (target, target.parent)
-                        ):
+                        if unusable_folder(target) or unusable_folder(target.parent):
                             raise ValueError(t("plan.project_unavailable", path=target))
                         explanation = t(
                             "plan.explain_project", evidence=evidence, project=projects[0].name
@@ -502,12 +537,14 @@ def build_personal_plan(
                         and not filename_topics
                         and not platform.is_file_locked(meta.path)
                     ):
-                        topic = topic_from_document(meta.path, meta.size_bytes)
+                        if extracted is None:
+                            extracted = read_text(meta.path, meta.size_bytes)
+                        topic = topic_from_text(*extracted)
                         evidence = t("plan.evidence_heading")
                     if not projects and topic and (child := inbox.document_folders.get(topic)):
                         target /= child
                         explanation = t("plan.explain_topic", evidence=evidence, folder=child)
-                        if is_link(target) or (target.exists() and not target.is_dir()):
+                        if unusable_folder(target):
                             raise ValueError(t("plan.target_unavailable", path=target))
                     elif not projects and len(filename_topics) > 1:
                         explanation = t("plan.multiple_topics")
@@ -558,11 +595,13 @@ def build_personal_plan(
                 dst = target / meta.name
                 if (
                     (category != "review" or l2_routed)
+                    and dst.name.casefold() in names_in(target)
                     and dst.is_file()
                     and not is_link(dst)
                     and not platform.is_cloud_placeholder(dst)
                     and dst.stat().st_size == meta.size_bytes
-                    and hash_file_blake3(dst) == hash_file_blake3(meta.path)
+                    and hash_file_blake3(dst, stop_requested=stopping)
+                    == hash_file_blake3(meta.path, stop_requested=stopping)
                 ):
                     category = "review"
                     l2_routed = False
@@ -572,21 +611,26 @@ def build_personal_plan(
                         plan.skipped_count += 1
                         continue
                     target = root / review
-                    if is_link(target) or (target.exists() and not target.is_dir()):
+                    if unusable_folder(target):
                         raise ValueError(t("plan.target_unavailable", path=target))
                     dst = target / meta.name
                 if review_reason:
                     explanation = review_reason
                 stem, suffix = dst.stem, dst.suffix
+                taken = names_in(target)
                 for index in range(2, MAX_MOVES + 2):
-                    if not (dst.exists() or is_link(dst) or dst in reserved):
+                    if dst.name.casefold() not in taken:
                         break
                     dst = target / f"{stem} ({index}){suffix}"
                 else:
                     raise ValueError(t("plan.no_free_name", path=dst))
-                allowed, reason = guard.check_operation(meta.path, dst, "move")
+                allowed, reason = guard.check_operation(
+                    meta.path, dst, "move", folder_cache=checked_folders
+                )
                 if not allowed:
                     raise ValueError(f"{meta.path}: {reason}")
+            except Stopped:
+                return plan, scanned, deferred
             except (ValueError, OSError) as exc:
                 plan.policy_blocks.append(str(exc))
                 plan.skipped_count += 1
@@ -596,14 +640,18 @@ def build_personal_plan(
             ):
                 deferred += 1
                 continue
-            reserved.add(dst)
+            taken.add(dst.name.casefold())
+            try:
+                file_id: str | None = str(platform.get_file_id(meta.path))
+            except Exception:
+                file_id = None
             plan.planned_moves.append(
                 PlannedMove(
                     meta.path,
                     dst,
                     meta.size_bytes,
                     meta.mtime,
-                    meta.file_id,
+                    file_id,
                     "l2" if l2_routed and category == "review" else category,
                     review_reason=review_reason,
                     explanation=explanation,

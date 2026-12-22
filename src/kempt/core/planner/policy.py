@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +61,12 @@ APPDATA_COMPONENT = "\\appdata\\"
 
 
 def _user_temp_dir() -> str:
-    return str(Path(tempfile.gettempdir()).resolve()).lower().rstrip("\\") + "\\"
+    return _resolved_dir(tempfile.gettempdir())
+
+
+@lru_cache(maxsize=8)
+def _resolved_dir(folder: str) -> str:
+    return str(Path(folder).resolve()).lower().rstrip("\\") + "\\"
 
 
 def system_path_violation(path: Path, role: str) -> str | None:
@@ -93,6 +99,7 @@ class PolicyGuard:
         dst: Path | None,
         action: str,
         is_review_approved: bool = False,
+        folder_cache: dict[Path, bool] | None = None,
     ) -> tuple[bool, str | None]:
         """Validates proposed operation against invariants.
 
@@ -115,13 +122,20 @@ class PolicyGuard:
             # Invariant I11: neither the destination nor any folder above it may be a link.
             # Fail-closed: a path whose attributes cannot be read is refused.
             if self.platform is not None:
+                # A planner may remember folders it has already checked; the engine never does.
                 for component in (dst, *dst.parents):
-                    try:
-                        is_link = self.platform.path_exists(component) and self.platform.is_reparse_point(
-                            component
-                        )
-                    except Exception as exc:
-                        return False, f"Invariant I11: Cannot check '{component}' for links: {exc}"
+                    cacheable = folder_cache is not None and component != dst
+                    if cacheable and component in folder_cache:  # type: ignore[operator]
+                        is_link = folder_cache[component]  # type: ignore[index]
+                    else:
+                        try:
+                            is_link = self.platform.path_exists(component) and self.platform.is_reparse_point(
+                                component
+                            )
+                        except Exception as exc:
+                            return False, f"Invariant I11: Cannot check '{component}' for links: {exc}"
+                        if cacheable:
+                            folder_cache[component] = is_link  # type: ignore[index]
                     if is_link:
                         return False, f"Invariant I11: '{component}' is an NTFS reparse point or directory junction"
 

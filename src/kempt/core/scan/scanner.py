@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import stat
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -54,7 +54,11 @@ class FileScanner:
         min_age_seconds: float = 3.0,
         max_depth: int = 32,
         custom_skip_dirs: set[str] | None = None,
+        with_file_ids: bool = True,
+        stop_requested: Callable[[], bool] | None = None,
     ) -> None:
+        self.with_file_ids = with_file_ids
+        self.stop_requested = stop_requested
         self.platform = platform or get_platform()
         self.skip_hidden = skip_hidden
         self.skip_reparse_points = skip_reparse_points
@@ -98,6 +102,8 @@ class FileScanner:
         try:
             with os.scandir(dir_path) as iterator:
                 for entry in iterator:
+                    if self.stop_requested is not None and self.stop_requested():
+                        return
                     name_lower = entry.name.lower()
 
                     if entry.is_dir(follow_symlinks=False):
@@ -159,7 +165,7 @@ class FileScanner:
         mtime_ns = st.st_mtime_ns
         is_cloud = self.platform.is_cloud_placeholder(file_path)
         file_id_str = None
-        if not is_cloud:
+        if self.with_file_ids and not is_cloud:
             try:
                 file_id_str = str(self.platform.get_file_id(file_path))
             except Exception:
