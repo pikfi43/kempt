@@ -1,4 +1,7 @@
-"""Read-only views of the journal for the history screen, its export and backup."""
+"""Views of the journal for the history screen, its export and backup.
+
+They only read, except that a journal of an older version is upgraded first.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from typing import Any
 
 from kempt.core.db.connection import open_journal
 from kempt.core.db.schema import backup_database
+from kempt.platform import get_platform
 
 PAGE_SIZE = 30
 RUN_FILE_LIMIT = 1000
@@ -28,6 +32,21 @@ KINDS = {
 }
 
 
+def _upgrade_if_old(journal: Path) -> None:
+    """Upgrades an older version's journal, so its history shows before the first cleanup."""
+    with closing(sqlite3.connect(f"{journal.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
+        if upgraded(conn):
+            return
+    try:
+        mutex = get_platform().acquire_runner_mutex(timeout_ms=500)
+    except Exception:
+        return  # a running worker holds the journal and upgrades it itself
+    try:
+        open_journal(journal).close()
+    finally:
+        mutex.release()
+
+
 @contextmanager
 def read_journal(data_dir: Path) -> Iterator[sqlite3.Connection | None]:
     """A read-only connection, or None when there is no journal yet."""
@@ -35,13 +54,14 @@ def read_journal(data_dir: Path) -> Iterator[sqlite3.Connection | None]:
     if not journal.is_file():
         yield None
         return
+    _upgrade_if_old(journal)
     with closing(sqlite3.connect(f"{journal.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
         conn.row_factory = sqlite3.Row
         yield conn
 
 
 def upgraded(conn: sqlite3.Connection) -> bool:
-    """False for a journal written by an older version that no worker has opened yet."""
+    """False for a journal written by an older version that is not upgraded yet."""
     return int(conn.execute("PRAGMA user_version").fetchone()[0]) >= 2
 
 

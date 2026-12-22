@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- History from an earlier version is shown right after updating, without waiting for the first cleanup.
+
 ## 0.3.0
 
 ### Cleanup does what the preview showed
