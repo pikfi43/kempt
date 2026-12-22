@@ -43,6 +43,7 @@ python -m PyInstaller `
     --icon (Join-Path $Root "assets\icon.ico") `
     --add-data "$(Join-Path $Root 'src\kempt\gui\frontend');kempt\gui\frontend" `
     --add-data "$(Join-Path $Root 'src\kempt\locales');kempt\locales" `
+    --add-data "$(Join-Path $Root 'src\kempt\core\db\migrations\*.sql');kempt\core\db\migrations" `
     --add-data "$(Join-Path $Root 'assets\icon.ico');assets" `
     --hidden-import win32com.client `
     --hidden-import winotify `
@@ -69,6 +70,7 @@ python -m PyInstaller `
     --exclude-module pytest `
     --icon (Join-Path $Root "assets\icon.ico") `
     --add-data "$(Join-Path $Root 'src\kempt\locales');kempt\locales" `
+    --add-data "$(Join-Path $Root 'src\kempt\core\db\migrations\*.sql');kempt\core\db\migrations" `
     --hidden-import win32com.client `
     --hidden-import winotify `
     --hidden-import send2trash.win.modern `
@@ -76,6 +78,11 @@ python -m PyInstaller `
 if ($LASTEXITCODE -ne 0) { throw "Worker build failed with exit code $LASTEXITCODE" }
 New-Item -ItemType Directory -Force -Path (Join-Path $Root "dist\Kempt\worker") | Out-Null
 Move-Item -LiteralPath (Join-Path $Root "dist\KemptCLI") -Destination (Join-Path $Root "dist\Kempt\worker\KemptCLI")
+
+# Developer-tools resources for debug builds of Qt are never loaded by this one.
+Get-ChildItem -Path (Join-Path $Root "dist\Kempt\_internal") -Recurse -Filter "*.debug.pak" | Remove-Item
+python (Join-Path $PSScriptRoot "collect_licenses.py") (Join-Path $Root "dist\Kempt")
+if ($LASTEXITCODE -ne 0) { throw "Collecting licenses failed with exit code $LASTEXITCODE" }
 
 Write-Host "[3/4] Packing dist\Kempt-win64.zip and SHA-256 manifest..."
 $ExePath = Join-Path $Root "dist\Kempt\Kempt.exe"

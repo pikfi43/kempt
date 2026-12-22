@@ -15,7 +15,13 @@ from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
-from kempt.gui.app import FRONTEND, FrontendPage, MainWindow, OfflineRequestInterceptor
+from kempt.gui.app import (
+    FRONTEND,
+    FrontendPage,
+    MainWindow,
+    OfflineRequestInterceptor,
+    icon_file,
+)
 
 
 @pytest.fixture(scope="session")
@@ -132,3 +138,7 @@ def test_tray_setting_controls_the_icon_and_page_unloading(qapp, tmp_path):
     assert window.tray_icon is None
     window.unload_page()
     window.hide()
+
+
+def test_window_and_tray_have_an_icon(qapp):
+    assert icon_file().is_file()

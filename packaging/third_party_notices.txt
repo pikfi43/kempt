@@ -1,0 +1,24 @@
+Kempt is distributed under the terms in LICENSE.txt. This portable build also
+contains third-party software under its own licences. Those licences apply to
+that software; nothing in LICENSE.txt restricts the rights they grant.
+
+Qt and Qt for Python (PySide6, shiboken6)
+  Used under the GNU Lesser General Public License version 3
+  (licenses/LGPL-3.0.txt, licenses/GPL-3.0.txt). The libraries are separate
+  files in the _internal folder and may be replaced with compatible builds.
+  Source code: https://download.qt.io/official_releases/QtForPython/
+  and https://download.qt.io/official_releases/qt/
+
+Qt WebEngine
+  Includes Chromium and its third-party components under BSD and other
+  licences: https://doc.qt.io/qt-6/qtwebengine-licensing.html
+
+Python
+  Python Software Foundation License (licenses/Python.txt).
+
+PyInstaller bootloader
+  GPL-2.0 with an exception that permits distributing the programs it builds:
+  https://pyinstaller.org/en/stable/license.html
+
+Bundled Python packages (licence files are in the licenses folder):
+

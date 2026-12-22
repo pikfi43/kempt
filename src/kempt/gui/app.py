@@ -39,6 +39,13 @@ from kempt.gui.bridge import KemptBridge
 FRONTEND = Path(__file__).resolve().parent / "frontend"
 
 
+def icon_file() -> Path:
+    """The packaged build keeps assets next to the kempt package, a source tree above ``src``."""
+    parents = Path(__file__).resolve().parents
+    bundled = parents[2] / "assets" / "icon.ico"
+    return bundled if bundled.exists() else parents[3] / "assets" / "icon.ico"
+
+
 class OfflineRequestInterceptor(QWebEngineUrlRequestInterceptor):
     """Offline request interceptor enforcing Invariant I9.
 
@@ -85,7 +92,7 @@ class MainWindow(QMainWindow):
         self.resize(1280, 800)
         self.setMinimumSize(960, 600)
 
-        icon_path = Path(__file__).resolve().parent.parent.parent.parent / "assets" / "icon.ico"
+        icon_path = icon_file()
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
         self._icon_path = icon_path
