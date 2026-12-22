@@ -214,8 +214,10 @@ def personal_action(
                             source_root=str(source_root.resolve()),
                             label=rel_label,
                         )
-                    with DocumentReader() as reader:
-                        title, body = reader(dst, dst.stat().st_size)
+                    title, body = None, ""
+                    if config.read_content:
+                        with DocumentReader() as reader:
+                            title, body = reader(dst, dst.stat().st_size)
                     zone = platform.read_zone_identifier(dst)
                     domain = extract_domain_from_url(zone.host_url or zone.referrer_url) if zone else ""
                     l2.add_training_sample(

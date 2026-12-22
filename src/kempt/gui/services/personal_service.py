@@ -327,13 +327,22 @@ class PersonalService:
 
     def export_history(self, target: str) -> dict[str, Any]:
         sources = [inbox.path for inbox in self.settings().inboxes]
-        return {"ok": True, "runs": export_journal(self.data_dir, sources, Path(target))}
+        return {"ok": True, "runs": export_journal(self.data_dir, sources, self._user_copy(target))}
 
     def backup_history(self, target: str) -> dict[str, Any]:
-        path = Path(target)
+        path = self._user_copy(target)
         path.unlink(missing_ok=True)  # the save dialog has already confirmed the replacement
         backup_journal(self.data_dir, path)
         return {"ok": True}
+
+    def _user_copy(self, target: str) -> Path:
+        """A copy chosen in a save dialog must never replace Kempt's own files."""
+        path = Path(target)
+        if path.resolve().is_relative_to(self.data_dir.resolve()) or (
+            path.exists() and any(path.samefile(own) for own in self.data_dir.glob("journal.db*"))
+        ):
+            raise ValueError(t("history.own_folder", path=self.data_dir))
+        return path
 
     def forget_learned(self) -> dict[str, Any]:
         """Removes the learned profiles, including words taken from documents."""

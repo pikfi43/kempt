@@ -208,6 +208,8 @@ class CrashRecoveryEngine:
             (run_id, run_id),
         )
         for row in rows:
+            if row["state"] is not None and not OpState(row["state"]).is_terminal:
+                continue  # the move is unsettled: the next recovery decides it
             if row["status"] == "recycling":
                 # The Recycle Bin call has no journal of its own: report what the disk shows.
                 gone = not self.platform.path_exists(Path(row["src_path"]))

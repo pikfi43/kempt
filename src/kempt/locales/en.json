@@ -373,6 +373,7 @@
   "ui.progress_scanning": "Files checked: {n}",
   "ui.progress_moving": "Moving: {done} of {total}",
   "ui.run_progress_aria": "Progress",
+  "history.own_folder": "Save the copy outside Kempt's own data folder: {path}",
   "ui.item_proposed": "Proposed",
   "ui.item_planned": "Waiting",
   "ui.item_moved": "Moved",

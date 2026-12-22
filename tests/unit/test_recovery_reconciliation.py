@@ -13,7 +13,7 @@ from click.testing import CliRunner
 from kempt.cli.app import cli
 from kempt.core.db import CURRENT_SCHEMA_VERSION, JournalRepository, open_journal
 from kempt.core.db.schema import load_migration, split_statements
-from kempt.core.models.records import RunItemRecord
+from kempt.core.models.records import OpState, RunItemRecord
 from kempt.core.personal import Inbox, PersonalSettings, save_personal
 from kempt.core.personal_review import pending_review
 from kempt.core.runner import KemptRunner
@@ -136,6 +136,34 @@ def test_undoing_a_return_puts_the_file_back_in_the_queue(tmp_path: Path) -> Non
             "SELECT count(*) FROM review_queue WHERE reason = 'personal:return'")[0] == 0
         item = pending_review(conn.raw, settings.inboxes[0], held)
         assert item is not None and (item.original, item.op_id) == (home, original.op_id)
+
+
+def test_a_move_the_journal_could_not_confirm_is_reported_after_recovery(
+    tmp_path: Path, monkeypatch
+) -> None:
+    inbox = _inbox(tmp_path, "note.txt")
+    data = tmp_path / "data"
+    real_update = JournalRepository.update_operation_state
+
+    def locked_on_commit(self, op_id, state, *args, **kwargs):
+        if state == OpState.COMMITTED:
+            raise sqlite3.OperationalError("database is locked")
+        return real_update(self, op_id, state, *args, **kwargs)
+
+    monkeypatch.setattr(JournalRepository, "update_operation_state", locked_on_commit)
+    runner = KemptRunner(data, event_callback=lambda _: None)
+    runner.execute(_settings(inbox))
+    monkeypatch.undo()
+    conn = runner.journal_conn
+    try:
+        status = "SELECT status FROM run_items"
+        assert (inbox / "Documents" / "note.txt").is_file()
+        assert conn.fetchone(status)["status"] == "planned"  # not judged yet
+
+        CrashRecoveryEngine(conn).recover()
+        assert conn.fetchone(status)["status"] == "moved"
+    finally:
+        conn.close()
 
 
 def _old_journal(path: Path, inbox: Path) -> None:

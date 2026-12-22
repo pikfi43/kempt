@@ -373,6 +373,7 @@
   "ui.progress_scanning": "Проверено файлов: {n}",
   "ui.progress_moving": "Перемещение: {done} из {total}",
   "ui.run_progress_aria": "Ход выполнения",
+  "history.own_folder": "Сохраните копию вне служебной папки Kempt: {path}",
   "ui.item_proposed": "В плане",
   "ui.item_planned": "Ожидает",
   "ui.item_moved": "Перемещён",
