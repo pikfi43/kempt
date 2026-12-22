@@ -8,11 +8,14 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from kempt.cli.app import cli
 from kempt.core.db import CURRENT_SCHEMA_VERSION, JournalRepository, open_journal
 from kempt.core.db.schema import load_migration, split_statements
 from kempt.core.models.records import RunItemRecord
-from kempt.core.personal import Inbox, PersonalSettings
+from kempt.core.personal import Inbox, PersonalSettings, save_personal
+from kempt.core.personal_review import pending_review
 from kempt.core.runner import KemptRunner
 from kempt.core.tx import CrashRecoveryEngine, RollbackManager, TransactionEngine
 from kempt.platform import get_platform
@@ -98,6 +101,41 @@ def test_return_interrupted_after_the_move_keeps_the_file_at_home(tmp_path: Path
         assert states == ["COMMITTED", "ROLLED_BACK"]
     finally:
         again.journal_conn.close()
+
+
+def test_undoing_a_return_puts_the_file_back_in_the_queue(tmp_path: Path) -> None:
+    inbox, data, config = tmp_path / "inbox", tmp_path / "data", tmp_path / "config"
+    held = inbox / "_Review" / "sample.abc"
+    held.parent.mkdir(parents=True)
+    home = inbox / "sample.abc"
+    home.write_bytes(b"sample")
+    settings = PersonalSettings(
+        min_age_minutes=0,
+        inboxes=[Inbox(name="Inbox", path=str(inbox), routes={"review": "_Review"})],
+    )
+    save_personal(config, settings)
+    with closing(open_journal(data / "journal.db")) as conn:
+        engine = TransactionEngine(conn, get_platform())
+        sorting = engine.begin_run(job_name="personal-sort", acquire_mutex=False)
+        tx = engine.begin_transaction(sorting.run_id)
+        original = engine.execute_move(home, held, tx.tx_id, sorting.run_id)
+        key = pending_review(conn.raw, settings.inboxes[0], held).key
+
+    result = CliRunner().invoke(cli, [
+        "review", "personal-action", "return", "--source-root", str(inbox), "--file", str(held),
+        "--key", key, "--config-dir", str(config), "--data-dir", str(data),
+    ])
+    assert result.exit_code == 0, result.output and home.is_file()
+
+    with closing(open_journal(data / "journal.db")) as conn:
+        returned = conn.fetchone("SELECT run_id FROM runs WHERE job_name = 'review-return'")
+        undo = RollbackManager(conn, get_platform()).rollback("run", returned["run_id"])
+
+        assert undo.reverted_count == 1 and held.is_file()
+        assert conn.fetchone(
+            "SELECT count(*) FROM review_queue WHERE reason = 'personal:return'")[0] == 0
+        item = pending_review(conn.raw, settings.inboxes[0], held)
+        assert item is not None and (item.original, item.op_id) == (home, original.op_id)
 
 
 def _old_journal(path: Path, inbox: Path) -> None:
