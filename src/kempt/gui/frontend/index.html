@@ -57,6 +57,9 @@
           <label class="switch-row startup-row"><span data-i18n="ui.startup_label"></span>
             <input type="checkbox" id="windows-startup" role="switch" disabled><span class="switch" aria-hidden="true"></span>
           </label>
+          <label class="switch-row"><span data-i18n="ui.tray_label"></span>
+            <input type="checkbox" id="keep-in-tray" role="switch" disabled><span class="switch" aria-hidden="true"></span>
+          </label>
         </article>
         <article class="card">
           <div class="card-top">
@@ -86,11 +89,12 @@
             <span class="pill" id="run-state"></span>
           </div>
         </div>
-        <div class="progress-bar" id="run-progress" hidden><div class="progress-fill"></div></div>
-        <p id="run-summary"></p>
+        <progress id="run-progress" data-i18n-aria-label="ui.run_progress_aria" hidden></progress>
+        <p id="run-summary" role="status"></p>
+        <div class="actions"><button class="primary" id="apply-plan" hidden></button></div>
         <div id="run-warnings"></div>
         <div id="plan-container" class="table-scroll" hidden>
-          <table><thead><tr><th scope="col" data-i18n="ui.col_file"></th><th scope="col" data-i18n="ui.col_destination"></th><th scope="col" data-i18n="ui.col_reason"></th></tr></thead><tbody id="plan"></tbody></table>
+          <table><thead><tr><th scope="col" data-i18n="ui.col_file"></th><th scope="col" data-i18n="ui.col_destination"></th><th scope="col" data-i18n="ui.col_reason"></th><th scope="col" data-i18n="ui.col_result"></th></tr></thead><tbody id="plan"></tbody></table>
         </div>
       </article>
       <article class="card current-card">
@@ -107,6 +111,7 @@
         <label class="age-field"><span data-i18n="ui.language_label"></span>
           <select id="language-select"><option value="en">English</option><option value="ru">Русский</option></select>
         </label>
+        <label class="check"><input type="checkbox" id="read-content"> <span data-i18n="ui.read_content"></span></label>
         <button class="primary" id="save-folders" data-i18n="ui.save_folders" disabled></button>
       </div>
       <div id="inboxes"></div>
@@ -119,6 +124,8 @@
           <span class="pill" id="l2-summary-pill"></span>
         </div>
         <div id="l2-profiles-list" class="ops-list"></div>
+        <p class="small path" id="l2-stored"></p>
+        <div class="actions"><button class="danger" id="l2-reset" data-i18n="ui.l2_reset"></button></div>
       </article>
     </section>
     <section id="review" hidden>
@@ -130,6 +137,13 @@
       <div class="heading-row">
         <h1 data-i18n="ui.history_title"></h1>
         <div class="actions">
+          <select id="history-kind" data-i18n-aria-label="ui.history_kind_label">
+            <option value="all" data-i18n="ui.history_kind_all"></option>
+            <option value="moves" data-i18n="ui.history_kind_moves"></option>
+            <option value="previews" data-i18n="ui.history_kind_previews"></option>
+            <option value="returns" data-i18n="ui.history_kind_returns"></option>
+            <option value="problems" data-i18n="ui.history_kind_problems"></option>
+          </select>
           <input type="search" id="history-search" data-i18n-placeholder="ui.history_search_placeholder" data-i18n-aria-label="ui.history_search_aria">
           <button id="refresh-history" data-i18n="ui.refresh"></button>
         </div>
@@ -137,6 +151,11 @@
       <p class="subtitle" data-i18n="ui.history_subtitle"></p>
       <div id="recovery-conflicts"></div>
       <div id="history-items"></div>
+      <div class="actions history-footer">
+        <button id="history-more" data-i18n="ui.history_more" hidden></button>
+        <button id="history-export" data-i18n="ui.history_export"></button>
+        <button id="history-backup" data-i18n="ui.history_backup"></button>
+      </div>
     </section>
     <section id="help" hidden>
       <h1 data-i18n="ui.help_title"></h1>

@@ -273,6 +273,7 @@ class PersonalSettings(BaseModel):
     skip_fullscreen: bool = False
     max_gb: float = Field(default=10.0, gt=0.0, le=500.0)
     read_content: bool = True  # look inside documents for topics, projects and hints
+    tray: bool = False  # keep a notification-area icon after the window is closed
     inboxes: list[Inbox] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")

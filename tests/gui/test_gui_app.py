@@ -14,7 +14,7 @@ from PySide6.QtCore import QUrl
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication
 
-from kempt.gui.app import MainWindow, OfflineRequestInterceptor
+from kempt.gui.app import FRONTEND, FrontendPage, MainWindow, OfflineRequestInterceptor
 
 
 @pytest.fixture(scope="session")
@@ -33,6 +33,8 @@ def test_main_window_instantiation_and_webengine(qapp, tmp_path):
 
     window = MainWindow(config_dir=config_dir, data_dir=data_dir)
     assert window is not None
+    assert window.centralWidget() is None and window.tray_icon is None  # nothing loaded until shown
+    window.load_page()
     assert isinstance(window.centralWidget(), QWebEngineView)
     assert window.bridge is not None
     assert window.interceptor is not None
@@ -86,3 +88,45 @@ def test_offline_request_interceptor(qapp):
         info = DummyRequestInfo(url)
         interceptor.interceptRequest(info)
         assert info.blocked is True, f"Prohibited URL was NOT blocked: {url}"
+
+
+def test_local_files_are_limited_to_the_packaged_frontend(qapp):
+    interceptor = OfflineRequestInterceptor(root=FRONTEND)
+    for url, blocked in (
+        (QUrl.fromLocalFile(str(FRONTEND / "static" / "js" / "app.js")), False),
+        (QUrl.fromLocalFile(str(FRONTEND / ".." / "bridge.py")), True),
+        (QUrl.fromLocalFile("C:/Users/test/secret.txt"), True),
+        (QUrl("file://server/share/page.html"), True),
+    ):
+        info = DummyRequestInfo(url.toString())
+        interceptor.interceptRequest(info)
+        assert info.blocked is blocked, url
+
+
+def test_page_cannot_navigate_away(qapp):
+    page = FrontendPage()
+    assert page.acceptNavigationRequest(QUrl.fromLocalFile(str(FRONTEND / "index.html")), None, True)
+    for url in ("https://example.com/", "file:///C:/Windows/win.ini", "data:text/html,x"):
+        assert not page.acceptNavigationRequest(QUrl(url), None, True), url
+
+
+def test_tray_setting_controls_the_icon_and_page_unloading(qapp, tmp_path):
+    from kempt.core.personal import PersonalSettings, save_personal
+
+    config_dir = tmp_path / "config"
+    save_personal(config_dir, PersonalSettings(tray=True))
+    window = MainWindow(config_dir=config_dir, data_dir=tmp_path / "data")
+    if window.tray_icon is None:
+        pytest.skip("no system tray in this session")
+    window.show()
+    assert window.view is not None
+    window.close()
+    assert window.view is None and not window.isVisible()
+    window._restore_from_tray()
+    assert window.view is not None
+
+    save_personal(config_dir, PersonalSettings(tray=False))
+    window.bridge.settings_saved.emit()
+    assert window.tray_icon is None
+    window.unload_page()
+    window.hide()

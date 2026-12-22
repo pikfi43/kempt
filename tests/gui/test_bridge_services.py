@@ -11,6 +11,7 @@ import pytest
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
 
 from kempt.gui.bridge import KemptBridge
@@ -40,17 +41,46 @@ def test_pause_marker_toggles(bridge, tmp_path):
     assert not (tmp_path / "PAUSE").exists()
 
 
+CALL = r'call\("([a-z0-9_]+)"'
+
+
 def test_every_frontend_call_has_a_bridge_slot(bridge):
-    called = set(re.findall(r'call\("([a-z0-9_]+)"', FRONTEND.read_text(encoding="utf-8")))
+    called = set(re.findall(CALL, FRONTEND.read_text(encoding="utf-8")))
     assert called, "app.js no longer uses call(...)"
     assert all(callable(getattr(bridge, name, None)) for name in called), called
 
 
 def test_bridge_exposes_no_unused_legacy_slots(bridge):
-    called = set(re.findall(r'call\("([a-z0-9_]+)"', FRONTEND.read_text(encoding="utf-8")))
+    source = FRONTEND.read_text(encoding="utf-8")
+    called = set(re.findall(CALL, source))
     slots = {
         bridge.metaObject().method(i).name().data().decode()
         for i in range(bridge.metaObject().methodOffset(), bridge.metaObject().methodCount())
     }
-    signals = {"runner_event", "runner_finished", "language_changed"}
-    assert slots - signals == called
+    signals = {"runner_event", "runner_finished", "language_changed", "reply", "settings_saved", "_completed"}
+    internal = {"request", "_deliver"}
+    assert slots - signals - internal == called
+
+
+def test_background_methods_match_the_frontend(bridge):
+    source = FRONTEND.read_text(encoding="utf-8")
+    listed = set(re.findall(r'"([a-z_]+)"', re.search(r"const BACKGROUND = new Set\(\[(.*?)\]\)", source, re.S)[1]))
+    assert listed == set(bridge.BACKGROUND)
+
+
+def test_background_request_replies_on_the_ui_thread(bridge, qapp):
+    import threading
+
+    received = []
+    bridge.reply.connect(lambda request_id, body: received.append((request_id, body, threading.get_ident())))
+    bridge.request(7, "personal_history", json.dumps([""]))
+    bridge.request(8, "shutdown_everything", "[]")
+    for _ in range(200):
+        if len(received) == 2:
+            break
+        QThread.msleep(10)
+        qapp.processEvents()
+    by_id = {request_id: (json.loads(body), thread) for request_id, body, thread in received}
+    assert by_id[7][0] == {"items": [], "next_cursor": None}
+    assert by_id[8][0]["ok"] is False
+    assert {thread for _, thread in by_id.values()} == {threading.get_ident()}

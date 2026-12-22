@@ -12,10 +12,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon, QShowEvent
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
+    QWebEnginePage,
     QWebEngineProfile,
     QWebEngineSettings,
     QWebEngineUrlRequestInterceptor,
@@ -35,21 +36,42 @@ from kempt.core.i18n import t
 from kempt.gui.bridge import KemptBridge
 
 
+FRONTEND = Path(__file__).resolve().parent / "frontend"
+
+
 class OfflineRequestInterceptor(QWebEngineUrlRequestInterceptor):
     """Offline request interceptor enforcing Invariant I9.
 
-    Blocks any network URL not belonging to local file:, qrc:, data:, or blob: schemes.
+    Blocks any network URL. With ``root``, local files are limited to the packaged frontend.
     """
+
+    def __init__(self, parent: QObject | None = None, root: Path | None = None) -> None:
+        super().__init__(parent)
+        self.root = root.resolve() if root else None
 
     def interceptRequest(self, info) -> None:
         url = info.requestUrl()
         scheme = url.scheme().lower()
         if scheme not in ("file", "qrc", "data", "blob"):
             info.block(True)
+        elif scheme == "file" and self.root is not None:
+            if url.host() or not Path(url.toLocalFile()).resolve().is_relative_to(self.root):
+                info.block(True)
+
+
+class FrontendPage(QWebEnginePage):
+    """A page that cannot leave the packaged interface."""
+
+    def acceptNavigationRequest(self, url: QUrl, _kind, _is_main_frame: bool) -> bool:
+        return url.isLocalFile() and Path(url.toLocalFile()).resolve() == FRONTEND / "index.html"
 
 
 class MainWindow(QMainWindow):
-    """Kempt Desktop Main Window hosting WebEngine & QWebChannel bridge."""
+    """Kempt Desktop Main Window hosting WebEngine & QWebChannel bridge.
+
+    Without the tray setting, closing the window ends the program and its WebEngine processes
+    (after the current operation). With it, the page is unloaded until the window is reopened.
+    """
 
     def __init__(
         self,
@@ -64,6 +86,7 @@ class MainWindow(QMainWindow):
         icon_path = Path(__file__).resolve().parent.parent.parent.parent / "assets" / "icon.ico"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
+        self._icon_path = icon_path
 
         # Resolve default paths aligned with Windows APPDATA specification
         self.config_dir = Path(config_dir).resolve() if config_dir else get_default_config_dir()
@@ -73,9 +96,8 @@ class MainWindow(QMainWindow):
         self._enable_dark_title_bar()
 
         # Enforce Offline Core (Invariant I9)
-        self.interceptor = OfflineRequestInterceptor(self)
-        profile = QWebEngineProfile.defaultProfile()
-        profile.setUrlRequestInterceptor(self.interceptor)
+        self.interceptor = OfflineRequestInterceptor(self, root=FRONTEND)
+        QWebEngineProfile.defaultProfile().setUrlRequestInterceptor(self.interceptor)
 
         self.bridge = KemptBridge(config_dir=self.config_dir, data_dir=self.data_dir, parent=self)
         self.channel = QWebChannel(self)
@@ -83,30 +105,65 @@ class MainWindow(QMainWindow):
         # The bridge has applied the configured language; title and tray follow it.
         self.setWindowTitle(t("app.window_title"))
         self.bridge.language_changed.connect(lambda _language: self._retranslate())
+        self.bridge.settings_saved.connect(self._apply_tray_setting)
+        self.bridge.runner_finished.connect(self._on_operation_finished)
 
-        self.view = QWebEngineView(self)
-        self.view.setStyleSheet("background-color: #0f0e0d;")
-        self.view.page().setBackgroundColor(QColor("#0f0e0d"))
-
-        settings = self.view.settings()
-        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
-
-        self.view.page().setWebChannel(self.channel)
-
-        frontend_index = Path(__file__).parent / "frontend" / "index.html"
-        self.view.load(QUrl.fromLocalFile(str(frontend_index.resolve())))
-
-        self.setCentralWidget(self.view)
+        self.view: QWebEngineView | None = None
         self._force_quit = False
+        self._quit_when_idle = False
         self.tray_icon: QSystemTrayIcon | None = None
         self._tray_actions: dict[str, QAction] = {}
-        self._setup_tray(icon_path)
+        self._apply_tray_setting()
+
+    # --- page -----------------------------------------------------------------
+    def load_page(self) -> None:
+        if self.view is not None:
+            return
+        view = QWebEngineView(self)
+        page = FrontendPage(QWebEngineProfile.defaultProfile(), view)
+        view.setPage(page)
+        view.setStyleSheet("background-color: #0f0e0d;")
+        page.setBackgroundColor(QColor("#0f0e0d"))
+
+        settings = view.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, False)
+
+        page.setWebChannel(self.channel)
+        view.load(QUrl.fromLocalFile(str(FRONTEND / "index.html")))
+        self.setCentralWidget(view)
+        self.view = view
+
+    def unload_page(self) -> None:
+        """Ends the renderer process; the page is built again when the window reopens."""
+        if self.view is None:
+            return
+        view, self.view = self.view, None
+        view.page().setWebChannel(None)
+        self.takeCentralWidget()
+        view.deleteLater()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        self.load_page()
+        super().showEvent(event)
+
+    # --- tray -----------------------------------------------------------------
+    def _tray_wanted(self) -> bool:
+        try:
+            return self.bridge.personal_svc.settings().tray
+        except Exception:
+            return False  # an unreadable config is reported by the page
+
+    def _apply_tray_setting(self) -> None:
+        wanted = self._tray_wanted() and QSystemTrayIcon.isSystemTrayAvailable()
+        if wanted and self.tray_icon is None:
+            self._setup_tray(self._icon_path)
+        elif not wanted and self.tray_icon is not None:
+            self.tray_icon.hide()
+            self.tray_icon.deleteLater()
+            self.tray_icon, self._tray_actions = None, {}
 
     def _setup_tray(self, icon_path: Path) -> None:
-        if not QSystemTrayIcon.isSystemTrayAvailable():
-            return
         tray = QSystemTrayIcon(self)
         if icon_path.exists():
             tray.setIcon(QIcon(str(icon_path)))
@@ -149,6 +206,7 @@ class MainWindow(QMainWindow):
             action.setText(t(key))
 
     def _restore_from_tray(self) -> None:
+        self.load_page()
         self.showNormal()
         self.activateWindow()
         self.raise_()
@@ -161,37 +219,59 @@ class MainWindow(QMainWindow):
             self._restore_from_tray()
 
     def _tray_run(self, dry_run: bool) -> None:
-        self._restore_from_tray()
+        rebuild = self.view is None
         # Share the page's readiness, pause, confirmation and progress handling.
         button = "preview" if dry_run else "cleanup"
+        if rebuild:
+            self.bridge.pending_action = button
+        self._restore_from_tray()
+        if rebuild:
+            return
         self.view.page().runJavaScript(
             "if (!document.querySelector('dialog[open]')) { "
             "document.querySelector('[data-view=home]')?.click(); "
             f"document.getElementById('{button}')?.click(); }}"
         )
 
+    # --- closing --------------------------------------------------------------
     def _quit_app(self) -> None:
         if self.bridge.runner_svc.is_running:
             self._restore_from_tray()
             QMessageBox.information(self, "Kempt", t("app.wait_exit"))
             return
         self._force_quit = True
+        self._finish()
+
+    def _finish(self) -> None:
         if self.tray_icon is not None:
             self.tray_icon.hide()
+        self.unload_page()
         app = QApplication.instance()
         if app is not None:
             app.quit()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.bridge.runner_svc.is_running:
+        running = self.bridge.runner_svc.is_running
+        if self.tray_icon is not None and not self._force_quit:
             event.ignore()
-            QMessageBox.information(self, "Kempt", t("app.wait_close"))
+            self.hide()
+            if not running:
+                self.unload_page()
             return
-        if self.tray_icon is not None and not self._force_quit and self.isVisible():
+        if running:
+            # Finish the current operation in the background, then exit.
             event.ignore()
+            self._quit_when_idle = True
             self.hide()
             return
         super().closeEvent(event)
+        self._finish()
+
+    def _on_operation_finished(self, _code: int) -> None:
+        if self._quit_when_idle:
+            self._finish()
+        elif self.tray_icon is not None and not self.isVisible():
+            self.unload_page()
 
     def _enable_dark_title_bar(self) -> None:
         """Enables dark mode title bar on Windows 10/11 using DWM API."""
@@ -220,9 +300,7 @@ def run_gui(
         app = QApplication(sys.argv)
 
     window = MainWindow(config_dir=config_dir, data_dir=data_dir)
-    if minimized and window.tray_icon is not None:
-        window.hide()
-    else:
+    if not (minimized and window.tray_icon is not None):
         window.show()
     return app.exec()
 

@@ -183,23 +183,28 @@ main > section:not([hidden]), dialog[open] { animation: appear 220ms ease-out bo
 }
 .kpi-label { font-size: 12px; color: var(--muted); }
 .kpi-value { font-size: 24px; font-weight: 730; letter-spacing: -.03em; color: #ffd29b; }
-.progress-bar {
+progress {
+  appearance: none;
+  display: block;
+  width: 100%;
   height: 6px;
-  border-radius: 999px;
-  background: #2f2822;
-  overflow: hidden;
   margin: 10px 0 8px;
-}
-.progress-fill {
-  height: 100%;
-  width: 38%;
+  border: 0;
   border-radius: 999px;
-  background: linear-gradient(90deg, #cf7c3c, #ffd59f);
-  animation: progress-slide 1.2s ease-in-out infinite;
+  overflow: hidden;
+  background: #2f2822;
 }
+progress::-webkit-progress-bar { background: #2f2822; }
+progress::-webkit-progress-value { border-radius: 999px; background: linear-gradient(90deg, #cf7c3c, #ffd59f); transition: width var(--motion); }
+progress:indeterminate {
+  background: linear-gradient(90deg, transparent 0 30%, #cf7c3c 45%, #ffd59f 55%, transparent 70% 100%) #2f2822;
+  background-size: 200% 100%;
+  animation: progress-slide 1.2s linear infinite;
+}
+progress:indeterminate::-webkit-progress-bar { background: transparent; }
 @keyframes progress-slide {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(300%); }
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
 }
 .move-learn { display: inline-flex; gap: 6px; align-items: center; }
 .move-learn input { width: 155px; min-height: 36px; font-size: 13px; padding: 5px 8px; }
@@ -270,6 +275,7 @@ main > section:not([hidden]), dialog[open] { animation: appear 220ms ease-out bo
   z-index: 40;
   display: grid;
   gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
   max-width: 420px;
   pointer-events: none;
 }
@@ -283,6 +289,7 @@ main > section:not([hidden]), dialog[open] { animation: appear 220ms ease-out bo
   box-shadow: 0 14px 32px rgba(10, 7, 4, .45);
   font-size: 13px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
   animation: appear 180ms ease-out both;
 }
 .toast.error {
@@ -300,3 +307,11 @@ main > section:not([hidden]), dialog[open] { animation: appear 220ms ease-out bo
 .help-step { display: flex; align-items: flex-start; gap: 16px; }
 .help-step .step-num { width: 32px; height: 32px; font-size: 15px; }
 .age-field select { min-width: 120px; }
+
+#apply-plan { margin-top: 10px; }
+.result-ok { color: #e8d19a; }
+.result-problem { color: #f0ad9e; }
+tbody tr.fade-in, .ops-row, #history-items > .card { animation: appear 180ms ease-out both; }
+.history-footer { margin-top: 14px; }
+#history-kind { min-height: 38px; }
+.hidden-window *, .hidden-window *::before, .hidden-window *::after { animation-play-state: paused !important; }

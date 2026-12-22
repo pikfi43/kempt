@@ -43,7 +43,7 @@ class RunnerService(QObject):
         self._stdout = b""
         self._cancel_file: Path | None = None
 
-    def start_run(self, dry_run: bool = False) -> dict[str, Any]:
+    def start_run(self, dry_run: bool = False, plan_id: str | None = None) -> dict[str, Any]:
         """Launches the CLI runner subprocess for the personal sorting job."""
         if self.is_running:
             return {"ok": False, "message": t("service.busy")}
@@ -56,6 +56,9 @@ class RunnerService(QObject):
             "--data-dir", str(self.data_dir),
             "--config-dir", str(self.config_dir),
         ]
+
+        if plan_id:
+            args.extend(["--plan", plan_id])
 
         token = uuid.uuid4()
         cancel_file = self.data_dir.parent / f"CANCEL-{token.hex}"

@@ -29,6 +29,13 @@ from kempt.core.personal import (
 )
 from kempt.core.personal_review import checked_review_folder, pending_review
 from kempt.core.planner.policy import PolicyGuard
+from kempt.gui.services.history import (
+    backup_journal,
+    export_journal,
+    history_page,
+    read_journal,
+    run_files,
+)
 from kempt.platform.scheduler import apply_personal_task, personal_task_status
 from kempt.platform.startup import set_startup_enabled, startup_enabled
 
@@ -108,19 +115,14 @@ class PersonalService:
             if raw and (path := Path(raw)).is_dir():
                 inbox = suggested_inbox(path, label, organize_documents=enabled)
                 inboxes.append(inbox.model_copy(update={"enabled": enabled}))
-        return PersonalSettings(language=language, inboxes=inboxes)
+        # The first schedule only reports; automatic moves are the user's own later choice.
+        return PersonalSettings(language=language, inboxes=inboxes, mode="dry-run")
 
     def get(self) -> dict[str, Any]:
         settings = self.settings()
         task = personal_task_status(settings, self.config_dir, self.data_dir)
-        history = self.history()
         review_groups = self.review()
         l2 = L2KNNClassifier.load(self.data_dir / "l2_profiles.json")
-        total_moved = sum(
-            int((item.get("stats") or {}).get("moves") or item.get("committed") or 0)
-            for item in history
-            if item.get("mode") == "auto"
-        )
         l2_profile_list = [
             {
                 "id": pid,
@@ -162,14 +164,10 @@ class PersonalService:
             },
             "paused": (self.data_dir.parent / "PAUSE").exists(),
             "startup": startup_enabled(self.config_dir, self.data_dir),
-            "last_run": next((item for item in history if item["job_name"] == "personal-sort"), None),
-            "last_auto_run": next(
-                (item for item in history if item["job_name"] == "personal-sort" and item["mode"] == "auto"),
-                None,
-            ),
             "recovery_conflicts": len(self.conflicts()),
             "review_count": sum(group["count"] for group in review_groups),
-            "total_moved": total_moved,
+            **self.summary(),
+            "l2_path": str(self.data_dir / "l2_profiles.json"),
             "l2_profiles": len(l2.projects),
             "l2_samples": sum(len(p.exemplars) for p in l2.projects.values()),
             "l2_profile_list": l2_profile_list,
@@ -298,6 +296,7 @@ class PersonalService:
                                         "path": str(item.path),
                                         "original": str(item.original) if item.original else None,
                                         "reason": item.reason,
+                                        "moved_by_kempt": item.op_id is not None,
                                         "size": item.size,
                                     }
                                 )
@@ -315,41 +314,48 @@ class PersonalService:
                 )
         return groups
 
-    def history(self) -> list[dict[str, Any]]:
-        journal = self.data_dir / "journal.db"
-        if not journal.is_file():
-            return []
-        with closing(
-            sqlite3.connect(f"{journal.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
-        ) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute("""
-                SELECT r.run_id, r.job_name, r.mode, r.started_at, r.status, r.stats_json, r.error_msg,
-                       (SELECT COUNT(*) FROM operations o WHERE o.run_id = r.run_id AND o.state = 'COMMITTED') AS committed
-                FROM runs r ORDER BY r.started_at DESC LIMIT 40
-            """)
-            result = []
-            for row in rows:
-                item = dict(row)
-                raw = item.pop("stats_json", None)
-                with suppress(ValueError, TypeError):
-                    item["stats"] = json.loads(raw) if raw else {}
-                result.append(item)
-            return result
+    def history(self, query: str = "") -> dict[str, Any]:
+        return history_page(self.data_dir, json.loads(query) if query else None)
 
     def run_operations(self, run_id: str) -> list[dict[str, Any]]:
-        """Returns committed operations for a single run (read-only) for per-file inspection/rollback."""
-        journal = self.data_dir / "journal.db"
-        if not journal.is_file():
-            return []
-        with closing(sqlite3.connect(f"{journal.resolve().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """SELECT op_id, src_path, dst_path, file_size, state, created_at
-                   FROM operations WHERE run_id = ? ORDER BY created_at ASC LIMIT 200""",
-                (run_id,),
-            )
-            return [dict(row) for row in rows]
+        """Every file of one run, for per-file inspection and return."""
+        return run_files(self.data_dir, run_id)
+
+    def export_history(self, target: str) -> dict[str, Any]:
+        sources = [inbox.path for inbox in self.settings().inboxes]
+        return {"ok": True, "runs": export_journal(self.data_dir, sources, Path(target))}
+
+    def backup_history(self, target: str) -> dict[str, Any]:
+        path = Path(target)
+        path.unlink(missing_ok=True)  # the save dialog has already confirmed the replacement
+        backup_journal(self.data_dir, path)
+        return {"ok": True}
+
+    def forget_learned(self) -> dict[str, Any]:
+        """Removes the learned profiles, including words taken from documents."""
+        L2KNNClassifier().save(self.data_dir / "l2_profiles.json")
+        return {"ok": True}
+
+    def summary(self) -> dict[str, Any]:
+        """Counters that must not depend on how much history is shown."""
+        empty = {"total_moved": 0, "last_run": None, "last_auto_run": None}
+        with read_journal(self.data_dir) as conn:
+            if conn is None:
+                return empty
+            latest = """SELECT run_id, job_name, mode, started_at, status, stats_json, error_msg
+                        FROM runs WHERE job_name = 'personal-sort'{} ORDER BY started_at DESC LIMIT 1"""
+            last = conn.execute(latest.format("")).fetchone()
+            last_auto = conn.execute(latest.format(" AND mode = 'auto'")).fetchone()
+            moved = conn.execute(
+                """SELECT COUNT(*) FROM operations o JOIN runs r USING (run_id)
+                   WHERE r.job_name = 'personal-sort' AND r.mode = 'auto'
+                     AND o.state IN ('COMMITTED', 'ROLLED_BACK')"""
+            ).fetchone()[0]
+        return {
+            "total_moved": moved,
+            "last_run": dict(last) if last else None,
+            "last_auto_run": dict(last_auto) if last_auto else None,
+        }
 
     def conflicts(self) -> list[dict[str, str]]:
         journal = self.data_dir / "journal.db"

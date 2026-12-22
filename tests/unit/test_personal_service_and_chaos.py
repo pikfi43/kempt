@@ -58,7 +58,7 @@ def test_personal_service_lifecycle_get_save_review_history(tmp_path: Path) -> N
         assert saved["review_count"] == 1
         assert saved["l2_profiles"] == 0
         assert svc.review_folder(str(inbox_dir)) == review_dir
-        assert svc.history() == []
+        assert svc.history() == {"items": [], "next_cursor": None}
         assert svc.conflicts() == []
         assert svc.run_operations("nonexistent") == []
 
@@ -124,7 +124,7 @@ def test_review_move_and_learn_cli_updates_l2_and_moves_file(tmp_path: Path) -> 
 
     # Verify PersonalService.run_operations exposes the committed move
     svc = PersonalService(cfg, data)
-    runs = svc.history()
+    runs = svc.history()["items"]
     assert len(runs) >= 1
     ops = svc.run_operations(runs[0]["run_id"])
     assert any(Path(op["dst_path"]) == moved for op in ops)

@@ -1,7 +1,12 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const state = { bridge: null, data: null, inboxes: [], view: "home", action: null, summary: null, pending: false, language: "en", strings: {} };
+const state = { bridge: null, data: null, inboxes: [], view: "home", action: null, summary: null, pending: false, language: "en", strings: {},
+  rollbackLines: [], plan: null, preview: null, applyAfterPreview: false, rows: new Map(), problemRows: [], historyCursor: null, historyRequest: 0 };
+// These read the journal, folders or the Task Scheduler: the bridge runs them off the UI thread.
+const BACKGROUND = new Set(["personal_get", "personal_save", "personal_startup", "personal_review", "personal_history", "personal_run_operations", "personal_conflicts", "personal_add"]);
+const waiting = new Map();
+let requests = 0;
 let number = new Intl.NumberFormat("en");
 
 // Translate a key from the catalog loaded from the bridge; {name} placeholders are filled from vars.
@@ -43,7 +48,7 @@ function button(label, action, className) {
 
 function call(method, ...args) {
   return new Promise((resolve, reject) => {
-    state.bridge[method](...args, (response) => {
+    const done = (response) => {
       try {
         const result = typeof response === "string" && method !== "pick_folder" ? JSON.parse(response) : response;
         if (result?.ok === false) throw new Error(result.message || t("ui.error_operation_failed"));
@@ -51,7 +56,13 @@ function call(method, ...args) {
       } catch (error) {
         reject(error);
       }
-    });
+    };
+    if (BACKGROUND.has(method)) {
+      waiting.set(++requests, done);
+      state.bridge.request(requests, method, JSON.stringify(args));
+    } else {
+      state.bridge[method](...args, done);
+    }
   });
 }
 
@@ -118,7 +129,8 @@ function updateControls() {
   const blocked = !state.data || state.action !== null || state.pending;
   const canRun = state.data?.settings.inboxes.some((item) => item.enabled && Object.values(item.routes).some(Boolean));
   for (const id of ["preview", "cleanup"]) $(id).disabled = blocked || !canRun || state.data?.paused;
-  for (const id of ["add-source", "save-folders", "save-schedule", "auto-enabled", "language-select"]) $(id).disabled = blocked;
+  for (const id of ["add-source", "save-folders", "save-schedule", "auto-enabled", "language-select", "keep-in-tray"]) $(id).disabled = blocked;
+  $("apply-plan").disabled = blocked || state.data?.paused;
   $("toggle-pause").disabled = !state.data || state.pending;
   $("windows-startup").disabled = !state.data || state.pending;
   for (const control of document.querySelectorAll("[data-review-action]")) {
@@ -166,6 +178,7 @@ function renderStatus() {
     notify(t("ui.recovery_notice"), true);
   }
   $("windows-startup").checked = state.data.startup;
+  $("keep-in-tray").checked = Boolean(settings.tray);
   updateControls();
 }
 
@@ -229,6 +242,7 @@ function fillSchedule() {
   $("schedule-at").value = settings.at;
   $("schedule-mode").value = settings.mode;
   $("catch-up").checked = settings.catch_up;
+  $("read-content").checked = settings.read_content !== false;
   if ($("cond-ac")) $("cond-ac").checked = Boolean(settings.on_ac_only);
   if ($("cond-fullscreen")) $("cond-fullscreen").checked = Boolean(settings.skip_fullscreen);
 }
@@ -239,6 +253,7 @@ function renderLearnedProfiles() {
   if (!card || !list) return;
   const profiles = state.data?.l2_profile_list || [];
   card.hidden = profiles.length === 0;
+  $("l2-stored").textContent = t("ui.l2_stored", { path: state.data.l2_path || "" });
   if (!profiles.length) return;
   $("l2-summary-pill").textContent = t("ui.profiles_pill", { count: number.format(profiles.length) });
   list.replaceChildren();
@@ -394,12 +409,14 @@ async function save(kind) {
   } else {
     if (!$("min-age").reportValidity()) return;
     settings.min_age_minutes = $("min-age").valueAsNumber;
+    settings.read_content = $("read-content").checked;
     settings.inboxes = state.inboxes;
   }
   state.pending = true;
   updateControls();
   try {
     state.data = await call("personal_save", JSON.stringify(settings));
+    dropPlan();
     notify(kind === "schedule" ? t("ui.schedule_saved") : t("ui.rules_saved"));
     if (kind === "schedule") fillSchedule();
     renderStatus();
@@ -421,32 +438,110 @@ function confirmAction(title, message, actionLabel) {
   });
 }
 
-async function start(dryRun) {
-  if (state.action) return;
-  if (!dryRun && !await confirmAction(t("ui.confirm_cleanup_title"), t("ui.confirm_cleanup_message"), t("ui.cleanup"))) return;
-  state.action = dryRun ? "preview" : "cleanup";
+const ITEM_PROBLEMS = new Set(["skipped", "blocked", "failed", "conflict", "cancelled"]);
+
+function dropPlan() {
+  state.plan = null;
+  state.applyAfterPreview = false;
+  $("apply-plan").hidden = true;
+}
+
+function showRunPanel(action, title) {
+  state.action = action;
   state.summary = null;
-  $("plan").replaceChildren();
-  $("plan-container").hidden = true;
   $("run-warnings").replaceChildren();
-  $("run-title").textContent = dryRun ? t("ui.run_title_preview") : t("ui.run_title_cleanup");
+  $("run-title").textContent = title;
   $("run-state").textContent = t("ui.run_state_running");
   $("run-summary").textContent = t("ui.run_reading");
   $("run-panel").hidden = false;
-  if ($("run-progress")) $("run-progress").hidden = false;
-  if ($("cancel-run")) $("cancel-run").hidden = false;
+  $("run-progress").hidden = false;
+  $("run-progress").removeAttribute?.("value");
+  $("cancel-run").hidden = false;
+  $("run-panel").scrollIntoView?.({ block: "nearest" });
   notify();
   updateControls();
-  try {
-    await call("personal_run", dryRun);
-  } catch (error) {
-    state.action = null;
-    $("run-progress").hidden = true;
-    $("cancel-run").hidden = true;
-    $("run-state").textContent = t("ui.run_state_error");
-    $("run-summary").textContent = error.message;
-    updateControls();
-    throw error;
+}
+
+function runFailedToStart(error) {
+  state.action = null;
+  $("run-progress").hidden = true;
+  $("cancel-run").hidden = true;
+  $("run-state").textContent = t("ui.run_state_error");
+  $("run-summary").textContent = error.message;
+  updateControls();
+  throw error;
+}
+
+async function startPreview() {
+  if (state.action) return;
+  const thenApply = state.applyAfterPreview;
+  dropPlan();
+  state.applyAfterPreview = thenApply;
+  state.preview = null;
+  state.rows.clear();
+  $("plan").replaceChildren();
+  $("plan-container").hidden = true;
+  showRunPanel("preview", t("ui.run_title_preview"));
+  await call("personal_run", true).catch(runFailedToStart);
+}
+
+// "Clean up" always works from a list the user has seen: it previews first if there is none.
+async function cleanup() {
+  if (state.action) return;
+  if (state.plan) return applyPlan();
+  state.applyAfterPreview = true;
+  await startPreview();
+}
+
+async function applyPlan() {
+  const plan = state.plan;
+  if (state.action || !plan) return;
+  const vars = { n: number.format(plan.count) };
+  if (!await confirmAction(t("ui.confirm_plan_title"), t("ui.confirm_plan_message", vars), t("ui.confirm_plan_action"))) return;
+  if (state.action || state.plan !== plan) return;
+  dropPlan();
+  state.problemRows = [];
+  // The worker announces the confirmed list again, so the table is filled from what it really runs.
+  state.rows.clear();
+  $("plan").replaceChildren();
+  $("plan-container").hidden = true;
+  showRunPanel("cleanup", t("ui.run_title_cleanup"));
+  await call("personal_apply", plan.id).catch(runFailedToStart);
+}
+
+function addPlanRow(event) {
+  const row = node("tr", undefined, "fade-in");
+  const fileCell = node("td", shortTarget(event.file));
+  fileCell.title = event.file;
+  const dstCell = node("td", shortTarget(event.destination));
+  dstCell.title = event.destination;
+  const reasonCell = node("td");
+  reasonCell.append(node("span", event.reason || t("ui.reason_default"), "reason-pill"));
+  const resultCell = node("td");
+  row.append(fileCell, dstCell, reasonCell, resultCell);
+  state.rows.set(event.file, { row, resultCell });
+  $("plan").append(row);
+  $("plan-container").hidden = false;
+}
+
+function markRow(event) {
+  const entry = state.rows.get(event.src);
+  if (!entry) return;
+  const failed = event.state === "FAILED";
+  entry.resultCell.textContent = failed ? event.error || t("ui.item_failed") : t("ui.item_moved");
+  entry.resultCell.className = failed ? "result-problem" : "result-ok";
+  if (failed) state.problemRows.push(entry.row);
+}
+
+function showProgress(event) {
+  const bar = $("run-progress");
+  if (event.phase === "moving" && event.total) {
+    bar.max = event.total;
+    bar.value = event.done;
+    $("run-summary").textContent = t("ui.progress_moving", { done: number.format(event.done), total: number.format(event.total) });
+  } else {
+    bar.removeAttribute("value");
+    $("run-summary").textContent = t("ui.progress_scanning", { n: number.format(event.done) });
   }
 }
 
@@ -457,52 +552,57 @@ function onEvent(raw) {
     return;
   }
   if (event.type === "decision" && state.action !== "rollback") {
-    const row = node("tr");
-    const fileCell = node("td", shortTarget(event.file));
-    fileCell.title = event.file;
-    const dstCell = node("td", shortTarget(event.destination));
-    dstCell.title = event.destination;
-    const reasonCell = node("td");
-    reasonCell.append(node("span", event.reason || t("ui.reason_default"), "reason-pill"));
-    row.append(fileCell, dstCell, reasonCell);
-    $("plan").append(row);
-    $("plan-container").hidden = false;
+    addPlanRow(event);
+  } else if (event.type === "progress") {
+    showProgress(event);
+  } else if (event.type === "dry_run_summary") {
+    state.preview = event.plan_id ? { id: event.plan_id, count: event.moves } : null;
   } else if (event.type === "run_finished") {
     state.summary = event;
-  } else if (["warning", "error", "run_skipped", "fuse_tripped", "log"].includes(event.type)
-             || event.state === "FAILED") {
-    const message = event.message || event.reason || event.error;
-    if (message && state.action === "rollback") notify(message);
-    else if (message) $("run-warnings").append(node("p", message));
+  } else {
+    if (event.type === "tx_state") markRow(event);
+    if (["warning", "error", "run_skipped", "plan_rejected", "fuse_tripped", "log"].includes(event.type)
+        || event.state === "FAILED") {
+      const message = event.message || event.reason || event.error;
+      // The return worker prints one line per file: keep them for a single summary at the end.
+      if (message && state.action === "rollback") state.rollbackLines.push(message);
+      else if (message) $("run-warnings").append(node("p", message));
+    }
   }
 }
 
 function onFinished(code) {
   const action = state.action;
   state.action = null;
-  if ($("run-progress")) $("run-progress").hidden = true;
-  if ($("cancel-run")) $("cancel-run").hidden = true;
+  $("run-progress").hidden = true;
+  $("cancel-run").hidden = true;
   updateControls();
   if (action === "review") {
+    dropPlan();
     notify(state.reviewMessage || t("ui.no_response"), code !== 0);
     refreshReview().catch(showError);
-    call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
+    refreshStatus();
     return;
   }
   if (action === "recovery") {
     notify(state.reviewMessage || t("ui.no_response"), code !== 0);
     refreshHistory().catch(showError);
-    call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
+    refreshStatus();
     return;
   }
   if (action === "rollback") {
-    notify(code === 0 ? t("ui.rollback_ok") : t("ui.rollback_partial"), code !== 0);
+    dropPlan();
+    // On a partial return the skipped files and reasons matter; the returned ones do not.
+    const reasons = state.rollbackLines.filter((line) => !line.includes("[ROLLED_BACK]") && !line.trim().endsWith("):")).slice(0, 6);
+    state.rollbackLines = [];
+    notify(code === 0 ? t("ui.rollback_ok") : [t("ui.rollback_partial"), ...reasons].join(" · "), code !== 0);
     refreshHistory().catch(showError);
+    refreshStatus();
     return;
   }
   if (!action) return;
   const stats = state.summary;
-  $("run-state").textContent = stats?.paused ? t("ui.run_state_stopped") : code === 20 ? t("ui.run_state_skipped") : stats?.warnings ? t("ui.run_state_warnings") : code === 0 || code === 10 ? t("ui.run_state_done") : t("ui.run_state_errors");
+  $("run-state").textContent = stats?.paused || stats?.status === "STOPPED" ? t("ui.run_state_stopped") : code === 20 ? t("ui.run_state_skipped") : stats?.warnings ? t("ui.run_state_warnings") : code === 0 || code === 10 ? t("ui.run_state_done") : t("ui.run_state_errors");
   if (!stats) {
     $("run-summary").textContent = code === 20 ? t("ui.run_check_pause") : t("ui.run_no_report");
   } else {
@@ -518,9 +618,28 @@ function onFinished(code) {
     $("run-summary").textContent = counts.join(" · ");
   }
   if (action === "cleanup") {
-    $("plan-container").hidden = true;
-    $("plan").replaceChildren();
+    // Keep only what needs attention; the full list stays in history.
+    $("plan").replaceChildren(...state.problemRows);
+    $("plan-container").hidden = state.problemRows.length === 0;
+    state.rows.clear();
+    state.problemRows = [];
   }
+  refreshStatus();
+  if (action !== "preview") return;
+  const wanted = state.applyAfterPreview;
+  state.applyAfterPreview = false;
+  if (state.preview?.count > 0 && code === 0) {
+    state.plan = state.preview;
+    $("apply-plan").textContent = t("ui.apply_plan", { n: number.format(state.plan.count) });
+    $("apply-plan").hidden = false;
+    updateControls();
+    if (wanted) applyPlan().catch(showError);
+  } else if (wanted && stats) {
+    notify(t("ui.plan_nothing"));
+  }
+}
+
+function refreshStatus() {
   call("personal_get").then((data) => { state.data = data; renderStatus(); }).catch(showError);
 }
 
@@ -559,8 +678,9 @@ async function refreshReview() {
       );
       text.append(metaRow, node("p", file.reason, "small"));
       if (file.original) {
-        const origin = node("p", t("ui.review_origin", { path: file.original }), "small path");
-        text.append(origin);
+        text.append(node("p", t("ui.review_origin", { path: file.original }), "small path"));
+      } else if (!file.moved_by_kempt) {
+        text.append(node("p", t("ui.review_found"), "small"));
       }
       const actions = node("div", undefined, "actions");
       const moveBox = node("div", undefined, "move-learn");
@@ -610,6 +730,11 @@ async function reviewMoveLearn(inbox, file, targetFolder) {
 
 async function reviewAction(action, inbox, file) {
   if (state.action) return;
+  if (action === "trash") {
+    const message = t(file.moved_by_kempt ? "ui.trash_confirm_moved" : "ui.trash_confirm_found", { name: file.name });
+    if (!await confirmAction(t("ui.trash_confirm_title"), message, t("ui.review_trash"))) return;
+    if (state.action) return;
+  }
   state.action = "review";
   state.reviewMessage = "";
   updateControls();
@@ -622,8 +747,19 @@ async function reviewAction(action, inbox, file) {
   }
 }
 
-async function refreshHistory() {
-  const [items, conflicts] = await Promise.all([call("personal_history"), call("personal_conflicts")]);
+function historyTitle(item) {
+  const names = {
+    "review-return": t("ui.job_review_return"),
+    "review-move": t("ui.job_review_move"),
+    "review-trash": t("ui.job_review_trash"),
+    "restore-old-sorted": t("ui.job_restore_old"),
+  };
+  if (item.job_name.startsWith("rollback_")) return t("ui.job_rollback");
+  return names[item.job_name] || (item.mode === "auto" || item.mode === "manual" ? t("ui.history_cleanup") : t("ui.history_check"));
+}
+
+async function renderConflicts() {
+  const conflicts = await call("personal_conflicts");
   const recovery = $("recovery-conflicts");
   recovery.replaceChildren();
   for (const conflict of conflicts) {
@@ -646,93 +782,135 @@ async function refreshHistory() {
     }));
     recovery.append(card);
   }
-  const root = $("history-items");
-  root.replaceChildren();
-  const query = ($("history-search")?.value || "").trim().toLowerCase();
-  const filtered = query
-    ? items.filter((item) => JSON.stringify(item).toLowerCase().includes(query))
-    : items;
-  if (!filtered.length) root.append(node("p", query ? t("ui.history_not_found") : t("ui.no_runs"), "empty"));
-  for (const item of filtered) {
-    const card = node("article", undefined, "card");
-    const top = node("div", undefined, "current-card");
-    const content = node("div");
-    const time = new Date(item.started_at);
-    const date = Number.isFinite(time.getTime()) ? time.toLocaleString(state.language) : item.started_at;
-    const names = {
-      "review-return": t("ui.job_review_return"),
-      "review-move": t("ui.job_review_move"),
-      "restore-old-sorted": t("ui.job_restore_old"),
-    };
-    content.append(node("h2", names[item.job_name] || (item.mode === "auto" || item.mode === "manual" ? t("ui.history_cleanup") : t("ui.history_check"))));
-    const status = { completed: t("ui.history_status_completed"), aborted: t("ui.history_status_aborted"), running: t("ui.history_status_running"), recovered: t("ui.history_status_recovered") };
-    content.append(node("p", date + " · " + (status[item.status] || item.status), "small"));
-    if (item.stats?.scanned !== undefined || item.committed) {
-      const parts = [];
-      if (item.stats?.scanned !== undefined) parts.push(t("ui.count_scanned", { n: number.format(item.stats.scanned) }));
-      if (item.mode === "auto") parts.push(t("ui.count_moved", { n: number.format(item.stats?.moves ?? item.committed) }));
-      if (item.stats?.to_review) parts.push(t("ui.count_to_review", { n: number.format(item.stats.to_review) }));
-      if (item.stats?.deferred) parts.push(t("ui.count_deferred", { n: number.format(item.stats.deferred) }));
-      content.append(node("p", parts.join(" · "), "small"));
-    }
-    if (item.error_msg) content.append(node("p", item.error_msg, "small path"));
-    top.append(content);
-    const btnGroup = node("div", undefined, "actions");
-    const opsBox = node("div", undefined, "ops-list");
-    opsBox.hidden = true;
-    if (item.committed > 0 && item.status !== "running") {
-      btnGroup.append(button(t("ui.history_files"), async () => {
-        if (!opsBox.hidden) { opsBox.hidden = true; return; }
-        const ops = await call("personal_run_operations", item.run_id);
-        opsBox.replaceChildren();
-        for (const op of ops) {
-          const row = node("div", undefined, "ops-row");
-          row.append(node("span", op.src_path + " → " + op.dst_path, "small path"));
-          if (op.state === "COMMITTED") {
-            row.append(button(t("ui.history_return_file"), async () => {
-              if (state.action) return;
-              state.action = "rollback";
-              updateControls();
-              try {
-                await call("personal_rollback_file", op.dst_path, op.op_id);
-                notify(t("ui.history_returning_file"));
-              } catch (error) {
-                state.action = null;
-                updateControls();
-                showError(error);
-              }
-            }));
-          }
-          opsBox.append(row);
-        }
-        opsBox.hidden = false;
-      }));
-      btnGroup.append(button(t("ui.history_return_all"), async () => {
-        if (state.action) return;
-        if (!await confirmAction(t("ui.rollback_confirm_title"), t("ui.rollback_confirm_message"), t("ui.rollback_confirm_action"))) return;
-        state.action = "rollback";
-        updateControls();
-        try {
-          await call("personal_rollback", item.run_id);
-          notify(t("ui.history_returning_files"));
-        } catch (error) {
-          state.action = null;
-          updateControls();
-          showError(error);
-        }
-      }));
-    }
-    top.append(btnGroup);
-    card.append(top, opsBox);
-    root.append(card);
+}
+
+async function returnFiles(start) {
+  if (state.action) return;
+  state.action = "rollback";
+  state.rollbackLines = [];
+  updateControls();
+  try {
+    await start();
+  } catch (error) {
+    state.action = null;
+    updateControls();
+    showError(error);
   }
+}
+
+async function showRunFiles(runId, box) {
+  if (!box.hidden) { box.hidden = true; return; }
+  const files = await call("personal_run_operations", runId);
+  box.replaceChildren();
+  if (!files.length) box.append(node("p", t("ui.history_no_files"), "small"));
+  for (const file of files) {
+    const row = node("div", undefined, "ops-row");
+    const info = node("div");
+    info.append(node("span", file.src_path + (file.dst_path ? " → " + file.dst_path : ""), "small path"));
+    const key = file.state === "ROLLED_BACK" ? "returned" : file.status || (file.state === "COMMITTED" ? "moved" : "failed");
+    const label = node("p", t("ui.item_" + key) + (file.detail ? " — " + file.detail : ""),
+      ITEM_PROBLEMS.has(key) ? "small result-problem" : "small");
+    info.append(label);
+    row.append(info);
+    if (file.returnable) {
+      row.append(button(t("ui.history_return_file"), () => returnFiles(async () => {
+        await call("personal_rollback_file", file.dst_path, file.op_id);
+        notify(t("ui.history_returning_file"));
+      })));
+    }
+    box.append(row);
+  }
+  box.hidden = false;
+}
+
+function historyCard(item) {
+  const card = node("article", undefined, "card");
+  const top = node("div", undefined, "current-card");
+  const content = node("div");
+  const time = new Date(item.started_at);
+  const date = Number.isFinite(time.getTime()) ? time.toLocaleString(state.language) : item.started_at;
+  content.append(node("h2", historyTitle(item)));
+  const status = item.outcome ? t("ui.history_outcome_" + item.outcome) : t("ui.history_status_" + item.status);
+  content.append(node("p", date + " · " + status, "small"));
+  const parts = [];
+  if (item.stats?.scanned !== undefined) parts.push(t("ui.count_scanned", { n: number.format(item.stats.scanned) }));
+  if (item.mode === "dry-run" && item.stats?.moves !== undefined) parts.push(t("ui.count_to_move", { n: number.format(item.stats.moves) }));
+  if (item.mode === "auto" && (item.stats?.moves !== undefined || item.committed)) parts.push(t("ui.count_moved", { n: number.format(item.stats?.moves ?? item.committed) }));
+  if (item.stats?.to_review) parts.push(t("ui.count_to_review", { n: number.format(item.stats.to_review) }));
+  if (item.stats?.deferred) parts.push(t("ui.count_deferred", { n: number.format(item.stats.deferred) }));
+  if (item.stats?.errors) parts.push(t("ui.count_errors", { n: number.format(item.stats.errors) }));
+  if (parts.length) content.append(node("p", parts.join(" · "), "small"));
+  if (item.error_msg) content.append(node("p", item.error_msg, "small path"));
+  top.append(content);
+  const actions = node("div", undefined, "actions");
+  const files = node("div", undefined, "ops-list");
+  files.hidden = true;
+  if (item.files || item.operations) actions.append(button(t("ui.history_files"), () => showRunFiles(item.run_id, files).catch(showError)));
+  if (item.returnable > 0 && item.status !== "running") {
+    actions.append(button(t("ui.history_return_all"), async () => {
+      if (state.action) return;
+      if (!await confirmAction(t("ui.rollback_confirm_title"), t("ui.rollback_confirm_message"), t("ui.rollback_confirm_action"))) return;
+      await returnFiles(async () => {
+        await call("personal_rollback", item.run_id);
+        notify(t("ui.history_returning_files"));
+      });
+    }));
+  }
+  top.append(actions);
+  card.append(top, files);
+  return card;
+}
+
+async function refreshHistory(more = false) {
+  const ticket = ++state.historyRequest;
+  const query = { kind: $("history-kind").value, search: $("history-search").value.trim(), cursor: more ? state.historyCursor : null };
+  const [page] = await Promise.all([call("personal_history", JSON.stringify(query)), more ? null : renderConflicts()]);
+  if (ticket !== state.historyRequest) return; // a newer search has started
+  const root = $("history-items");
+  if (!more) root.replaceChildren();
+  if (!more && !page.items.length) {
+    root.append(node("p", query.search || query.kind !== "all" ? t("ui.history_not_found") : t("ui.no_runs"), "empty"));
+  }
+  for (const item of page.items) root.append(historyCard(item));
+  state.historyCursor = page.next_cursor;
+  $("history-more").hidden = !page.next_cursor;
+}
+
+async function toggleTray() {
+  state.pending = true;
+  updateControls();
+  const settings = structuredClone(state.data.settings);
+  settings.tray = $("keep-in-tray").checked;
+  try {
+    state.data = await call("personal_save", JSON.stringify(settings));
+    notify(settings.tray ? t("ui.toast_tray_on") : t("ui.toast_tray_off"));
+  } finally {
+    state.pending = false;
+    renderStatus();
+  }
+}
+
+async function forgetLearned() {
+  if (state.action) return;
+  if (!await confirmAction(t("ui.l2_reset_title"), t("ui.l2_reset_message"), t("ui.l2_reset"))) return;
+  await call("l2_reset");
+  notify(t("ui.l2_reset_done"));
+  refreshStatus();
 }
 
 for (const tab of document.querySelectorAll("[data-view], [data-target]")) {
   tab.addEventListener("click", () => show(tab.dataset.view || tab.dataset.target));
 }
-$("preview").addEventListener("click", () => start(true).catch(showError));
-$("cleanup").addEventListener("click", () => start(false).catch(showError));
+$("preview").addEventListener("click", () => startPreview().catch(showError));
+$("cleanup").addEventListener("click", () => cleanup().catch(showError));
+$("apply-plan").addEventListener("click", () => applyPlan().catch(showError));
+$("keep-in-tray").addEventListener("change", () => toggleTray().catch(showError));
+$("l2-reset").addEventListener("click", () => forgetLearned().catch(showError));
+$("history-more").addEventListener("click", () => refreshHistory(true).catch(showError));
+$("history-kind").addEventListener("change", () => refreshHistory().catch(showError));
+$("history-export").addEventListener("click", () => call("personal_export_history").then((r) => r.cancelled || notify(t("ui.history_exported", { n: number.format(r.runs) }))).catch(showError));
+$("history-backup").addEventListener("click", () => call("personal_backup_history").then((r) => r.cancelled || notify(t("ui.history_backed_up"))).catch(showError));
+document.addEventListener?.("visibilitychange", () => document.body.classList.toggle("hidden-window", document.hidden));
 $("add-source").addEventListener("click", () => addFolder().catch(showError));
 $("save-folders").addEventListener("click", () => save("folders").catch(showError));
 $("save-schedule").addEventListener("click", () => save("schedule").catch(showError));
@@ -740,7 +918,11 @@ $("toggle-pause").addEventListener("click", () => togglePause().catch(showError)
 $("language-select").addEventListener("change", () => changeLanguage().catch(showError));
 $("windows-startup").addEventListener("change", () => toggleStartup().catch(showError));
 $("refresh-history").addEventListener("click", () => refreshHistory().catch(showError));
-if ($("history-search")) $("history-search").addEventListener("input", () => refreshHistory().catch(showError));
+let searchTimer = 0;
+$("history-search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => refreshHistory().catch(showError), 250);
+});
 if ($("cancel-run")) $("cancel-run").addEventListener("click", () => call("run_cancel").then((r) => notify(r.message)).catch(showError));
 window.addEventListener("keydown", (e) => {
   if (!e.ctrlKey || e.altKey || e.shiftKey) return;
@@ -753,6 +935,11 @@ if (typeof qt === "undefined") {
 } else {
   new QWebChannel(qt.webChannelTransport, async (channel) => {
     state.bridge = channel.objects.bridge;
+    state.bridge.reply.connect((id, body) => {
+      const done = waiting.get(id);
+      waiting.delete(id);
+      done?.(body);
+    });
     state.bridge.runner_event.connect(onEvent);
     state.bridge.runner_finished.connect(onFinished);
     try {
@@ -764,6 +951,9 @@ if (typeof qt === "undefined") {
       fillSchedule();
       renderInboxes();
       renderStatus();
+      // A tray command chosen while the page was unloaded.
+      const pending = await call("take_pending_action");
+      if (pending.action) $(pending.action).click();
     } catch (error) { showError(error); }
   });
 }
